@@ -6832,8 +6832,82 @@ function ganttChartHtml(groups){
     </div>
   </div>`;
 }
+// Rolls up each BOQ item's manually-entered "ความคืบหน้า" (progress, 0-100 --
+// the field a person actually fills in via the quick-update modal/inline
+// input) into one real, as-entered completion picture for the whole project
+// and for each work category. Deliberately does NOT touch the Dashboard's
+// logs[]-driven plannedPct/actualPct/forecast (itemStatus() et al.) -- those
+// answer "are we on schedule", this answers "how much of the BOQ is actually
+// marked done", which is the number this summary exists to surface.
+// Weighted by BOQ value (qtyTotal*unitPrice) wherever unit prices are set,
+// matching the convention renderBudget() already uses for totalBoqBudget --
+// falls back to a plain item-count average when no item has a price yet.
+function masterPlanProgressSummary(boq){
+  const total = boq.length;
+  if(!total) return null;
+  let doneCount=0, zeroCount=0, weightedSum=0, weightedTotal=0, simpleSum=0;
+  boq.forEach(it=>{
+    const p = clamp(Number(it.progress)||0,0,100);
+    simpleSum += p;
+    if(p>=100) doneCount++; else if(p<=0) zeroCount++;
+    const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : 0;
+    weightedSum += value*p; weightedTotal += value;
+  });
+  const hasValue = weightedTotal>0;
+  const overallPct = hasValue? (weightedSum/weightedTotal) : (simpleSum/total);
+  const cats = boqCategoryGroups(boq).map(g=>{
+    const n = g.items.length;
+    let gSimple=0, gWeighted=0, gWeightTotal=0, gDone=0;
+    g.items.forEach(it=>{
+      const p = clamp(Number(it.progress)||0,0,100);
+      gSimple += p;
+      if(p>=100) gDone++;
+      const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : 0;
+      gWeighted += value*p; gWeightTotal += value;
+    });
+    const pct = gWeightTotal>0? (gWeighted/gWeightTotal) : (n? gSimple/n : 0);
+    return {cat:g.cat, count:n, done:gDone, pct};
+  });
+  return {overallPct, doneCount, zeroCount, activeCount: total-doneCount-zeroCount, total, hasValue, cats};
+}
+let mpSummaryCollapsed=false; // the progress-summary card folds away after a first look, same spirit as mpExpandedCats for the Gantt categories
+function masterPlanProgressSummaryHtml(summary){
+  if(!summary) return '';
+  if(mpSummaryCollapsed){
+    return `<div class="card tint" style="margin-bottom:12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px" id="mp-summary-toggle">
+      <b style="font-family:var(--font-display)">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</b>
+      <span class="tabular" style="font-weight:700">${fmtNum(summary.overallPct,1)}% · ${tf('ดูรายละเอียด ▾','Show details ▾')}</span>
+    </div>`;
+  }
+  return `
+  <div class="card tint" style="margin-bottom:12px">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:10px;cursor:pointer" id="mp-summary-toggle">
+      <b style="font-family:var(--font-display)">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</b>
+      <span class="hint">${summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย) · ย่อ ▴','Weighted by BOQ value (qty × unit price) · Collapse ▴') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย) · ย่อ ▴','Simple average -- no unit prices set yet · Collapse ▴')}</span>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <div class="card kpi"><div class="stat"><span class="lbl">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall project progress')}</span><span class="num tabular">${fmtNum(summary.overallPct,1)}%</span></div></div>
+      <div class="card kpi"><div class="stat"><span class="lbl">${tf('เสร็จแล้ว (100%)','Done (100%)')}</span><span class="num tabular" style="color:var(--mint-600)">${summary.doneCount}/${summary.total}</span></div></div>
+      <div class="card kpi"><div class="stat"><span class="lbl">${tf('กำลังทำ','In progress')}</span><span class="num tabular">${summary.activeCount}/${summary.total}</span></div></div>
+      <div class="card kpi"><div class="stat"><span class="lbl">${tf('ยังไม่เริ่ม (0%)','Not started (0%)')}</span><span class="num tabular" style="color:var(--coral-600)">${summary.zeroCount}/${summary.total}</span></div></div>
+    </div>
+    <div class="progress" style="margin-bottom:14px"><i style="width:${clamp(summary.overallPct,0,100)}%"></i></div>
+    <div class="table-wrap"><table><thead><tr>
+      <th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>% ${tf('ความคืบหน้า','progress')}</th><th></th>
+    </tr></thead><tbody>
+    ${summary.cats.map(c=>`<tr>
+      <td>${c.cat? escapeHtml(c.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td>
+      <td class="tabular">${c.count}</td>
+      <td class="tabular">${c.done}/${c.count}</td>
+      <td class="tabular">${fmtNum(c.pct,1)}%</td>
+      <td style="min-width:120px"><div class="progress ${c.pct>=100?'ok':''}"><i style="width:${clamp(c.pct,0,100)}%"></i></div></td>
+    </tr>`).join('')}
+    </tbody></table></div>
+  </div>`;
+}
 function renderMasterPlan(){
   const groups = boqCategoryGroups(P().boq, {includeEmpty:true});
+  const mpSummary = masterPlanProgressSummary(P().boq);
   return `
   <div class="page-head">
     <div><h2>${tf('แผนงานหลัก & BOQ','Master Plan & BOQ')}</h2><div class="sub">${tf('แยกตามหมวดงานหลักอ้างอิงตาม BOQ จริง ใส่โซน ทีมงาน ปริมาณรวมตามสัญญา และช่วงเวลาทำงาน ระบบคำนวณเป้าหมายรายวันให้อัตโนมัติ','Grouped by main work category from the real BOQ -- enter zone, team, contract quantity and date range, the daily target is calculated automatically.')}</div></div>
@@ -6841,6 +6915,7 @@ function renderMasterPlan(){
       <button class="btn primary" id="btn-add-item">+ ${tf('เพิ่มรายการงาน','Add work item')}</button>
     </div>
   </div>
+  ${masterPlanProgressSummaryHtml(mpSummary)}
   <div class="legend" style="margin-bottom:12px">
     <span><i style="background:var(--blue-500)"></i>${tf('อยู่ในแผน','On track')}</span>
     <span><i style="background:var(--amber-500)"></i>${tf('ใกล้ครบกำหนด (≤3 วัน)','Near due (≤3 days)')}</span>
@@ -7090,6 +7165,8 @@ function wireMasterPlan(){
     if(mpExpandedCats.has(key)) mpExpandedCats.delete(key); else mpExpandedCats.add(key);
     render();
   });
+  const summaryToggle = $('#mp-summary-toggle');
+  if(summaryToggle) summaryToggle.onclick = ()=>{ mpSummaryCollapsed = !mpSummaryCollapsed; render(); };
   const expandAllBtn = $('#btn-expand-all-cat');
   if(expandAllBtn) expandAllBtn.onclick = ()=>{
     boqCategoryGroups(P().boq, {includeEmpty:true}).forEach(g=> mpExpandedCats.add(g.cat || '__uncategorized__'));
