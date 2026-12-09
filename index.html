@@ -880,6 +880,15 @@ select.pp-status-select.pp-paid,select.pp-status-select.pp-delivered,select.pp-s
 select.pp-status-select.pp-in-production{background:var(--coral-50);color:var(--coral-600);border-color:var(--coral-500)}
 select.pp-status-select.pp-pay-cancelled{background:var(--coral-50);color:var(--coral-600);border-color:var(--coral-500)}
 select.pp-status-select.pp-noneed{background:var(--surface-2);color:var(--ink-500)}
+/* Procurement Cost Log's own "สถานะ" (order status) select -- same
+   colored-select pattern as .pp-status-select just above, keyed to
+   COSTLOG_STATUS's own bare values (pending/ordered/delivered) rather than
+   the "pp-"-prefixed Purchasing Plan ones, so the two features' CSS can't
+   collide even though "pending" happens to mean the same thing in both. */
+select.cl-status-select{border-radius:6px;font-weight:600;font-size:12.5px}
+select.cl-status-select.pending{background:var(--amber-50);color:var(--amber-600);border-color:var(--amber-500)}
+select.cl-status-select.ordered{background:var(--blue-50);color:var(--blue-600);border-color:var(--blue-500)}
+select.cl-status-select.delivered{background:var(--mint-50);color:var(--mint-600);border-color:var(--mint-500)}
 /* Head Supervisor / Team Support color chips (ppTeamChipHueMap in JS, one
    independent hue map per column). Team Support's chip mirrors the real
    Excel sheet's own per-person/team fill color on its "Team Support" column.
@@ -5282,6 +5291,7 @@ function renderModalRoot(){
   if(PUNCH_DEFECT_FILL_MODE) return '';
   if(punchPlanDraft) return punchPlanModalHtml();
   if(punchChecklistManagerOpen) return punchChecklistModalHtml();
+  if(mpExportModalFormat) return mpExportOptionsModalHtml();
   if(itemDraft) return itemModalHtml();
   if(creatingRequest) return requestModalHtml();
   if(procureDetailId) return detailModalHtml();
@@ -5466,6 +5476,7 @@ function wireGlobal(){
     $$('[data-open-project]').forEach(b=> b.onclick = ()=> enterProject(b.dataset.openProject));
   }
   wireItemModal();
+  wireMpExportOptionsModal();
   wireRequestModal();
   wireDetailModal();
   wireGalleryModal();
@@ -6885,6 +6896,93 @@ function masterPlanProgressSummary(boq){
   return {overallPct, doneCount, zeroCount, activeCount: total-doneCount-zeroCount, total, hasValue, cats};
 }
 let mpSummaryCollapsed=false; // the progress-summary card folds away after a first look, same spirit as mpExpandedCats for the Gantt categories
+// ---- Export customization: which topics/columns go in the Master Plan
+// Excel/PDF report (per user request: "ให้เลือกหัวข้อที่อยากแสดงในรายงานได้") ----
+// Persisted to its own localStorage key, separate from the main
+// state/saveData() shape (LS_KEY) -- this is a per-device *report-building
+// preference*, not project data, so it deliberately doesn't sync through
+// Firestore or travel with the project between devices.
+const MP_EXPORT_OPTS_LS_KEY = 'sitepulse-mp-export-opts';
+function mpExportOptsDefaults(){
+  return {
+    sections: { kpi:true, catTable:true, itemDetail:true },
+    cols: { zone:true, team:true, qty:true, value:true, progress:true, dates:true, notes:true }
+  };
+}
+function loadMpExportOpts(){
+  const d = mpExportOptsDefaults();
+  try{
+    const raw = JSON.parse(localStorage.getItem(MP_EXPORT_OPTS_LS_KEY) || '{}');
+    return { sections: Object.assign({}, d.sections, raw.sections), cols: Object.assign({}, d.cols, raw.cols) };
+  }catch(e){ return d; }
+}
+function saveMpExportOpts(opts){ try{ localStorage.setItem(MP_EXPORT_OPTS_LS_KEY, JSON.stringify(opts)); }catch(e){} }
+let mpExportOpts = loadMpExportOpts();
+// Which export the options modal below is currently open for -- 'xlsx',
+// 'pdf', or null when the modal is closed. Set by the Excel/PDF buttons in
+// masterPlanProgressSummaryHtml() instead of exporting directly, so the user
+// always sees (and can adjust) the topic checklist first.
+let mpExportModalFormat = null;
+function mpExportOptionsModalHtml(){
+  const o = mpExportOpts;
+  const sectionDefs = [
+    {k:'kpi', th:'สรุปภาพรวม (ตัวเลข KPI)', en:'Overview (KPI numbers)'},
+    {k:'catTable', th:'ตารางสรุปตามหมวดหมู่', en:'Category breakdown table'},
+    {k:'itemDetail', th:'รายละเอียดรายการทั้งหมด', en:'Full item detail table'},
+  ];
+  const colDefs = [
+    {k:'zone', th:'โซน/พื้นที่', en:'Zone'},
+    {k:'team', th:'ทีมงาน', en:'Team'},
+    {k:'qty', th:'ปริมาณ และหน่วย', en:'Qty & unit'},
+    {k:'value', th:'ราคาต่อหน่วย และมูลค่า BOQ', en:'Unit price & BOQ value'},
+    {k:'progress', th:'% ความคืบหน้า', en:'% progress'},
+    {k:'dates', th:'วันเริ่ม/สิ้นสุด', en:'Start/end dates'},
+    {k:'notes', th:'หมายเหตุ', en:'Notes'},
+  ];
+  const confirmLabel = mpExportModalFormat==='xlsx'? tf('ส่งออก Excel','Export Excel') : tf('ส่งออก PDF','Export PDF');
+  const rowHtml = (attr, k, th, en)=> `<label style="display:flex;align-items:center;gap:8px;padding:6px 0;cursor:pointer">
+    <input type="checkbox" ${attr}="${k}" ${(attr==='data-mp-opt-section'? o.sections[k] : o.cols[k])?'checked':''}><span>${tf(th,en)}</span>
+  </label>`;
+  return `
+  <div class="modal-bg" id="mp-export-opts-bg">
+    <div class="modal">
+      <div class="modal-head"><h3>${tf('เลือกหัวข้อที่จะแสดงในรายงาน','Choose what to include in the report')}</h3><button class="iconbtn" id="mp-export-opts-close">✕</button></div>
+      <div class="field" style="margin-bottom:2px"><label>${tf('หัวข้อหลัก','Sections')}</label></div>
+      ${sectionDefs.map(s=>rowHtml('data-mp-opt-section', s.k, s.th, s.en)).join('')}
+      <div id="mp-export-cols-wrap" style="${o.sections.itemDetail? '' : 'display:none'}">
+        <div class="field" style="margin:12px 0 2px"><label>${tf('คอลัมน์ในรายละเอียดรายการ','Columns in item detail')} <span class="hint">${tf('(รหัสและชื่อรายการแสดงเสมอ)','(code & item name always shown)')}</span></label></div>
+        ${colDefs.map(c=>rowHtml('data-mp-opt-col', c.k, c.th, c.en)).join('')}
+      </div>
+      <div style="display:flex;gap:10px;margin-top:16px">
+        <button class="btn primary block" id="mp-export-confirm">${confirmLabel} ▶</button>
+      </div>
+    </div>
+  </div>`;
+}
+function wireMpExportOptionsModal(){
+  const bg = $('#mp-export-opts-bg');
+  if(!bg) return;
+  const close = ()=>{ mpExportModalFormat=null; render(); };
+  $('#mp-export-opts-close').onclick = close;
+  bg.addEventListener('click', e=>{ if(e.target===bg) close(); });
+  $$('[data-mp-opt-section]').forEach(cb=> cb.onchange = ()=>{
+    mpExportOpts.sections[cb.dataset.mpOptSection] = cb.checked;
+    saveMpExportOpts(mpExportOpts);
+    render(); // toggling "itemDetail" shows/hides the column checklist below it
+  });
+  $$('[data-mp-opt-col]').forEach(cb=> cb.onchange = ()=>{
+    mpExportOpts.cols[cb.dataset.mpOptCol] = cb.checked;
+    saveMpExportOpts(mpExportOpts);
+  });
+  const confirmBtn = $('#mp-export-confirm');
+  if(confirmBtn) confirmBtn.onclick = ()=>{
+    const format = mpExportModalFormat;
+    mpExportModalFormat = null;
+    render();
+    if(format==='xlsx') exportMasterPlanProgressExcel(P());
+    else if(format==='pdf') exportMasterPlanProgressPdf(P());
+  };
+}
 function masterPlanProgressSummaryHtml(summary){
   if(!summary) return '';
   if(mpSummaryCollapsed){
@@ -6937,39 +7035,63 @@ async function exportMasterPlanProgressExcel(proj){
   try{
     const summary = masterPlanProgressSummary(proj.boq);
     if(!summary){ toast(tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')); return; }
+    const opts = mpExportOpts;
     await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+    const wb = window.XLSX.utils.book_new();
+    // Overview sheet: project/date/method rows always included (cheap, never
+    // empty); the KPI block and category-breakdown block below them are each
+    // only appended when their matching topic checkbox is on.
     const overviewRows = [
       [tf('โปรเจกต์','Project'), proj.name||'-'],
       [tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())],
       [tf('วิธีคำนวณ','Method'), summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย)','Weighted by BOQ value (qty x unit price)') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย)','Simple average (no unit prices set yet)')],
-      [],
-      [tf('ความคืบหน้ารวมทั้งโปรเจกต์ (%)','Overall project progress (%)'), Number(summary.overallPct.toFixed(1))],
-      [tf('เสร็จแล้ว (100%)','Done (100%)'), summary.doneCount, '/', summary.total],
-      [tf('กำลังทำ','In progress'), summary.activeCount, '/', summary.total],
-      [tf('ยังไม่เริ่ม (0%)','Not started (0%)'), summary.zeroCount, '/', summary.total],
-      [],
-      [tf('หมวดงาน','Category'), tf('จำนวนรายการ','Items'), tf('เสร็จแล้ว','Done'), tf('% ความคืบหน้า','% progress')],
-      ...summary.cats.map(c=> [c.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), c.count, c.done, Number(c.pct.toFixed(1))])
     ];
-    const groups = boqCategoryGroups(proj.boq);
-    const detailRows = [[
-      tf('ลำดับ','No.'), tf('รหัส','Code'), tf('ชื่องาน','Item name'), tf('หมวดงาน','Category'), tf('โซน','Zone'), tf('ทีมงาน','Team'),
-      tf('ปริมาณ','Qty'), tf('หน่วย','Unit'), tf('ราคาต่อหน่วย','Unit price'), tf('มูลค่า BOQ','BOQ value'),
-      tf('% ความคืบหน้า','% progress'), tf('วันเริ่ม','Start date'), tf('วันสิ้นสุด','End date')
-    ]];
-    let no=0;
-    groups.forEach(g=> g.items.forEach(it=>{
-      no++;
-      const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : '';
-      detailRows.push([
-        no, it.itemCode||'', it.name||'', g.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), it.zone||'', it.team||'',
-        it.qtyTotal==null?'':it.qtyTotal, it.unit||'', it.unitPrice==null?'':it.unitPrice, value,
-        clamp(Number(it.progress)||0,0,100), it.startDate||'', it.endDate||''
-      ]);
-    }));
-    const wb = window.XLSX.utils.book_new();
+    if(opts.sections.kpi){
+      overviewRows.push(
+        [],
+        [tf('ความคืบหน้ารวมทั้งโปรเจกต์ (%)','Overall project progress (%)'), Number(summary.overallPct.toFixed(1))],
+        [tf('เสร็จแล้ว (100%)','Done (100%)'), summary.doneCount, '/', summary.total],
+        [tf('กำลังทำ','In progress'), summary.activeCount, '/', summary.total],
+        [tf('ยังไม่เริ่ม (0%)','Not started (0%)'), summary.zeroCount, '/', summary.total]
+      );
+    }
+    if(opts.sections.catTable){
+      overviewRows.push(
+        [],
+        [tf('หมวดงาน','Category'), tf('จำนวนรายการ','Items'), tf('เสร็จแล้ว','Done'), tf('% ความคืบหน้า','% progress')],
+        ...summary.cats.map(c=> [c.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), c.count, c.done, Number(c.pct.toFixed(1))])
+      );
+    }
     window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(overviewRows), tf('สรุป','Summary').slice(0,31));
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายละเอียดรายการ','Item detail').slice(0,31));
+    if(opts.sections.itemDetail){
+      const groups = boqCategoryGroups(proj.boq);
+      const header = [tf('ลำดับ','No.'), tf('รหัส','Code'), tf('ชื่องาน','Item name'), tf('หมวดงาน','Category')];
+      if(opts.cols.zone) header.push(tf('โซน','Zone'));
+      if(opts.cols.team) header.push(tf('ทีมงาน','Team'));
+      if(opts.cols.qty) header.push(tf('ปริมาณ','Qty'), tf('หน่วย','Unit'));
+      if(opts.cols.value) header.push(tf('ราคาต่อหน่วย','Unit price'), tf('มูลค่า BOQ','BOQ value'));
+      if(opts.cols.progress) header.push(tf('% ความคืบหน้า','% progress'));
+      if(opts.cols.dates) header.push(tf('วันเริ่ม','Start date'), tf('วันสิ้นสุด','End date'));
+      if(opts.cols.notes) header.push(tf('หมายเหตุ','Notes'));
+      const detailRows = [header];
+      let no=0;
+      groups.forEach(g=> g.items.forEach(it=>{
+        no++;
+        const row = [no, it.itemCode||'', it.name||'', g.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized')];
+        if(opts.cols.zone) row.push(it.zone||'');
+        if(opts.cols.team) row.push(it.team||'');
+        if(opts.cols.qty) row.push(it.qtyTotal==null?'':it.qtyTotal, it.unit||'');
+        if(opts.cols.value){
+          const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : '';
+          row.push(it.unitPrice==null?'':it.unitPrice, value);
+        }
+        if(opts.cols.progress) row.push(clamp(Number(it.progress)||0,0,100));
+        if(opts.cols.dates) row.push(it.startDate||'', it.endDate||'');
+        if(opts.cols.notes) row.push(it.notes||'');
+        detailRows.push(row);
+      }));
+      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายละเอียดรายการ','Item detail').slice(0,31));
+    }
     window.XLSX.writeFile(wb, mpProgressExportFilenameBase(proj)+'.xlsx');
     toast(tf('ส่งออก Excel แล้ว','Excel exported'));
   }catch(err){
@@ -6979,14 +7101,50 @@ async function exportMasterPlanProgressExcel(proj){
     if(btn) btn.disabled = false;
   }
 }
+// Item-detail column registry shared by the PDF report builder below --
+// "code" and "name" are always on (nothing to toggle, a row is meaningless
+// without them); every other column is driven by the same mpExportOpts.cols
+// flags the Excel export reads, so the two formats never disagree about
+// what a given topic selection means. `w` is a relative width share, not a
+// percentage -- the <colgroup> below normalizes whatever subset of columns
+// is active to 100%, so removing a column widens the rest instead of
+// leaving a gap, and the <thead>/<colgroup>/row-cell count can never drift
+// out of sync with each other the way three separately hand-maintained
+// column lists could.
+const MP_REPORT_COL_DEFS = [
+  {k:'code', always:true, w:9, th:'รหัส', en:'Code'},
+  {k:'name', always:true, w:26, th:'ชื่องาน', en:'Item', wrap:true},
+  {k:'zone', opt:'zone', w:12, th:'โซน', en:'Zone', wrap:true},
+  {k:'team', opt:'team', w:12, th:'ทีมงาน', en:'Team', wrap:true},
+  {k:'qty', opt:'qty', w:7, th:'ปริมาณ', en:'Qty', numeric:true},
+  {k:'unit', opt:'qty', w:7, th:'หน่วย', en:'Unit', wrap:true},
+  {k:'unitPrice', opt:'value', w:10, th:'ราคาต่อหน่วย', en:'Unit price', numeric:true},
+  {k:'value', opt:'value', w:10, th:'มูลค่า BOQ', en:'BOQ value', numeric:true},
+  {k:'progress', opt:'progress', w:7, th:'%', en:'%', numeric:true},
+  {k:'startDate', opt:'dates', w:9, th:'วันเริ่ม', en:'Start', numeric:true},
+  {k:'endDate', opt:'dates', w:9, th:'สิ้นสุด', en:'End', numeric:true},
+  {k:'notes', opt:'notes', w:16, th:'หมายเหตุ', en:'Notes', wrap:true},
+];
+function mpReportColCellHtml(colKey, it){
+  switch(colKey){
+    case 'code': return escapeHtml(it.itemCode||'');
+    case 'name': return escapeHtml(it.name||'');
+    case 'zone': return escapeHtml(it.zone||'-');
+    case 'team': return escapeHtml(it.team||'-');
+    case 'qty': return it.qtyTotal==null?'-':fmtNum(it.qtyTotal,2);
+    case 'unit': return escapeHtml(it.unit||'-');
+    case 'unitPrice': return it.unitPrice==null?'-':fmtCurrency(it.unitPrice);
+    case 'value': return (it.unitPrice!=null && it.qtyTotal!=null)? fmtCurrency(it.qtyTotal*it.unitPrice) : '-';
+    case 'progress': return clamp(Number(it.progress)||0,0,100)+'%';
+    case 'startDate': return it.startDate? fmtDateShort(it.startDate) : '-';
+    case 'endDate': return it.endDate? fmtDateShort(it.endDate) : '-';
+    case 'notes': return escapeHtml(it.notes||'-');
+  }
+  return '';
+}
 function masterPlanProgressReportHtml(proj, summary){
+  const opts = mpExportOpts;
   const groups = boqCategoryGroups(proj.boq);
-  const catTableRows = summary.cats.map(c=>`<tr>
-    <td>${c.cat? escapeHtml(c.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td>
-    <td class="tabular">${c.count}</td>
-    <td class="tabular">${c.done}/${c.count}</td>
-    <td class="tabular">${fmtNum(c.pct,1)}%</td>
-  </tr>`).join('');
   // table-layout:fixed + explicit <colgroup> widths (scoped to .mp-report-table,
   // not the global `table{}` rule, so this doesn't touch any other table in
   // the app) -- plain auto layout let the long free-text item names compute
@@ -6995,18 +7153,45 @@ function masterPlanProgressReportHtml(proj, summary){
   // of this export). Fixed layout pins every column's width up front so the
   // browser has no choice but to wrap long cell text within it.
   const wrapTd = 'style="white-space:normal;overflow-wrap:break-word;word-break:break-word"';
-  const detailRows = groups.map(g=>{
-    const catHeader = `<tr class="budget-cat-row"><td colspan="6">📁 ${g.cat? escapeHtml(g.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td></tr>`;
-    const itemRows = g.items.map(it=> `<tr>
-      <td ${wrapTd}>${escapeHtml(it.itemCode||'')}</td>
-      <td ${wrapTd}>${escapeHtml(it.name||'')}</td>
-      <td class="tabular">${it.qtyTotal==null?'-':fmtNum(it.qtyTotal,2)}</td>
-      <td ${wrapTd}>${escapeHtml(it.unit||'')}</td>
-      <td class="tabular">${clamp(Number(it.progress)||0,0,100)}%</td>
-      <td class="tabular">${it.endDate? fmtDateShort(it.endDate) : '-'}</td>
-    </tr>`).join('');
-    return catHeader+itemRows;
-  }).join('');
+
+  const kpiHtml = opts.sections.kpi? `
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
+      <div><div class="hint">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtNum(summary.overallPct,1)}%</div></div>
+      <div><div class="hint">${tf('เสร็จแล้ว','Done')}</div><div style="font-size:22px;font-weight:700;color:var(--mint-600)" class="tabular">${summary.doneCount}/${summary.total}</div></div>
+      <div><div class="hint">${tf('กำลังทำ','In progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
+      <div><div class="hint">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:22px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
+    </div>` : '';
+
+  const catTableHtml = opts.sections.catTable? `
+    <table class="mp-report-table" style="margin-bottom:18px">
+      <colgroup><col style="width:46%"><col style="width:18%"><col style="width:18%"><col style="width:18%"></colgroup>
+      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>%</th></tr></thead>
+    <tbody>${summary.cats.map(c=>`<tr>
+      <td>${c.cat? escapeHtml(c.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td>
+      <td class="tabular">${c.count}</td>
+      <td class="tabular">${c.done}/${c.count}</td>
+      <td class="tabular">${fmtNum(c.pct,1)}%</td>
+    </tr>`).join('')}</tbody></table>` : '';
+
+  let itemDetailHtml = '';
+  if(opts.sections.itemDetail){
+    const activeCols = MP_REPORT_COL_DEFS.filter(c=> c.always || opts.cols[c.opt]);
+    const totalW = activeCols.reduce((s,c)=> s+c.w, 0);
+    const colgroupHtml = activeCols.map(c=> `<col style="width:${(c.w/totalW*100).toFixed(2)}%">`).join('');
+    const theadHtml = activeCols.map(c=> `<th>${tf(c.th,c.en)}</th>`).join('');
+    const detailRows = groups.map(g=>{
+      const catHeader = `<tr class="budget-cat-row"><td colspan="${activeCols.length}">📁 ${g.cat? escapeHtml(g.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td></tr>`;
+      const itemRows = g.items.map(it=> `<tr>${activeCols.map(c=> `<td${c.numeric?' class="tabular"':''}${c.wrap?` ${wrapTd}`:''}>${mpReportColCellHtml(c.k, it)}</td>`).join('')}</tr>`).join('');
+      return catHeader+itemRows;
+    }).join('');
+    itemDetailHtml = `
+    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายละเอียดรายการ','Item detail')}</div>
+    <table class="mp-report-table">
+      <colgroup>${colgroupHtml}</colgroup>
+      <thead><tr>${theadHtml}</tr></thead>
+    <tbody>${detailRows}</tbody></table>`;
+  }
+
   return `
   <div class="card" style="padding:20px 22px;width:100%;max-width:900px;margin:0 auto;box-sizing:border-box">
     <style>.mp-report-table{table-layout:fixed;width:100%}.mp-report-table th,.mp-report-table td{overflow-wrap:break-word;word-break:break-word}</style>
@@ -7014,26 +7199,18 @@ function masterPlanProgressReportHtml(proj, summary){
       <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
       <div class="hint">${fmtDate(todayStr())}</div>
     </div>
-    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
-      <div><div class="hint">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtNum(summary.overallPct,1)}%</div></div>
-      <div><div class="hint">${tf('เสร็จแล้ว','Done')}</div><div style="font-size:22px;font-weight:700;color:var(--mint-600)" class="tabular">${summary.doneCount}/${summary.total}</div></div>
-      <div><div class="hint">${tf('กำลังทำ','In progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
-      <div><div class="hint">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:22px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
-    </div>
-    <table class="mp-report-table" style="margin-bottom:18px">
-      <colgroup><col style="width:46%"><col style="width:18%"><col style="width:18%"><col style="width:18%"></colgroup>
-      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>%</th></tr></thead>
-    <tbody>${catTableRows}</tbody></table>
-    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายละเอียดรายการ','Item detail')}</div>
-    <table class="mp-report-table">
-      <colgroup><col style="width:10%"><col style="width:40%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:21%"></colgroup>
-      <thead><tr><th>${tf('รหัส','Code')}</th><th>${tf('ชื่องาน','Item')}</th><th>${tf('ปริมาณ','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>%</th><th>${tf('กำหนดเสร็จ','Due')}</th></tr></thead>
-    <tbody>${detailRows}</tbody></table>
+    ${kpiHtml}
+    ${catTableHtml}
+    ${itemDetailHtml}
   </div>`;
 }
 function exportMasterPlanProgressPdf(proj){
   const summary = masterPlanProgressSummary(proj.boq);
   if(!summary){ toast(tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')); return; }
+  const opts = mpExportOpts;
+  if(!opts.sections.kpi && !opts.sections.catTable && !opts.sections.itemDetail){
+    toast(tf('กรุณาเลือกหัวข้ออย่างน้อย 1 อย่าง','Please select at least one section')); return;
+  }
   const existing = $('#reportPrintable');
   if(existing) existing.remove(); // only one tab's printable content is meant to exist at a time -- see @media print's #reportPrintable rule
   const el = document.createElement('div');
@@ -7314,9 +7491,9 @@ function wireMasterPlan(){
   });
   $$('#mp-summary-toggle, #mp-summary-toggle-2').forEach(el=> el.onclick = ()=>{ mpSummaryCollapsed = !mpSummaryCollapsed; render(); });
   const mpExportXlsxBtn = $('#btn-mp-export-xlsx');
-  if(mpExportXlsxBtn) mpExportXlsxBtn.onclick = ()=> exportMasterPlanProgressExcel(P());
+  if(mpExportXlsxBtn) mpExportXlsxBtn.onclick = ()=>{ mpExportModalFormat='xlsx'; render(); };
   const mpExportPdfBtn = $('#btn-mp-export-pdf');
-  if(mpExportPdfBtn) mpExportPdfBtn.onclick = ()=> exportMasterPlanProgressPdf(P());
+  if(mpExportPdfBtn) mpExportPdfBtn.onclick = ()=>{ mpExportModalFormat='pdf'; render(); };
   const expandAllBtn = $('#btn-expand-all-cat');
   if(expandAllBtn) expandAllBtn.onclick = ()=>{
     boqCategoryGroups(P().boq, {includeEmpty:true}).forEach(g=> mpExpandedCats.add(g.cat || '__uncategorized__'));
@@ -9149,7 +9326,7 @@ function costLogRowHtml(c, idx, boqCategories){
     <td><input type="number" step="0.01" min="0" data-cl-field="unitCost" value="${c.unitCost==null?'':c.unitCost}" style="width:100px"></td>
     <td class="tabular" data-cl-total>${fmtCurrency(c.total||0)}</td>
     <td><input type="text" data-cl-field="orderedBy" value="${escapeHtml(c.orderedBy||'')}" placeholder="${tf('ผู้สั่ง','Ordered by')}" style="width:100px"></td>
-    <td><select data-cl-field="status">${COSTLOG_STATUS.map(s=>`<option value="${s.v}" ${c.status===s.v?'selected':''}>${s.ic} ${escapeHtml(tf(s.th,s.en))}</option>`).join('')}</select></td>
+    <td><select data-cl-field="status" class="cl-status-select ${c.status}">${COSTLOG_STATUS.map(s=>`<option value="${s.v}" ${c.status===s.v?'selected':''}>${s.ic} ${escapeHtml(tf(s.th,s.en))}</option>`).join('')}</select></td>
     <td><input type="text" data-cl-field="note" value="${escapeHtml(c.note||'')}" placeholder="${tf('หมายเหตุ','Note')}" style="width:140px"></td>
     <td style="white-space:nowrap"><button class="iconbtn" data-cl-duplicate="${c.id}" title="${tf('เพิ่มอีกรายการในใบสั่งซื้อเดียวกัน (คัดลอกวันที่/เลขที่/ประเภทงาน/ผู้สั่ง)','Add another item to this same PO (copies date/PO no./work type/ordered by)')}">➕🧾</button><button class="iconbtn" data-cl-delete="${c.id}" title="${tf('ลบ','Delete')}">🗑️</button></td>
   </tr>`;
