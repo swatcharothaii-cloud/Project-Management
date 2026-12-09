@@ -763,6 +763,15 @@ input.gl-mini-input[type="date"]::-webkit-calendar-picker-indicator{padding:2px;
 
 /* ---------- Report ---------- */
 #reportPrintable{background:#fff;color:#1E1B31;border-radius:var(--radius-lg);overflow:hidden;border:1px solid var(--line);box-shadow:var(--shadow-sm)}
+/* Master Plan's "Export PDF" builds its own #reportPrintable on the fly
+   (see exportMasterPlanProgressPdf()) instead of it already sitting visibly
+   in the page like the Daily Report's copy does -- this class keeps that
+   one off-screen until printing. Plain positioning (not display:none, which
+   would also hide it from the print render) via a class rather than an
+   inline style, so the @media print block's #reportPrintable{position:
+   absolute;left:0;top:0;...} rule further down -- an ID selector, so more
+   specific than this class -- wins once printing actually starts. */
+.mp-print-offscreen{position:fixed;left:-99999px;top:0;width:900px}
 .rp-preview{background:#fff;color:#1E1B31;border-radius:var(--radius-lg);overflow-y:auto;overflow-x:hidden;border:1px solid var(--line);max-height:65vh}
 .rp-head{background:linear-gradient(135deg,#4F46E5,#6366F1);color:#fff;padding:26px 26px 22px}
 .rp-head .tag{font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.85;font-weight:700}
@@ -6881,9 +6890,13 @@ function masterPlanProgressSummaryHtml(summary){
   }
   return `
   <div class="card tint" style="margin-bottom:12px">
-    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:10px;cursor:pointer" id="mp-summary-toggle">
-      <b style="font-family:var(--font-display)">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</b>
-      <span class="hint">${summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย) · ย่อ ▴','Weighted by BOQ value (qty × unit price) · Collapse ▴') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย) · ย่อ ▴','Simple average -- no unit prices set yet · Collapse ▴')}</span>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <b style="font-family:var(--font-display);cursor:pointer" id="mp-summary-toggle">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</b>
+      <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap">
+        <span class="hint" style="cursor:pointer" id="mp-summary-toggle-2">${summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย) · ย่อ ▴','Weighted by BOQ value (qty × unit price) · Collapse ▴') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย) · ย่อ ▴','Simple average -- no unit prices set yet · Collapse ▴')}</span>
+        <button class="btn ghost sm" id="btn-mp-export-xlsx">📊 Excel</button>
+        <button class="btn ghost sm" id="btn-mp-export-pdf">📄 PDF</button>
+      </div>
     </div>
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
       <div class="card kpi"><div class="stat"><span class="lbl">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall project progress')}</span><span class="num tabular">${fmtNum(summary.overallPct,1)}%</span></div></div>
@@ -6904,6 +6917,122 @@ function masterPlanProgressSummaryHtml(summary){
     </tr>`).join('')}
     </tbody></table></div>
   </div>`;
+}
+// ---- Export: "สรุปความคืบหน้า (ตามที่ใส่จริง)" (Master Plan progress summary) ----
+// Both formats recompute straight from the live project at click time (never
+// from a stale summary object captured at render time), so what gets
+// exported always matches what the card shows right now.
+function mpProgressExportFilenameBase(proj){
+  const safe = (proj.name||tf('โปรเจกต์','project')).replace(/[\\/:*?"<>|]/g,'-').trim() || tf('โปรเจกต์','project');
+  return `${safe}-${tf('ความคืบหน้า','progress')}-${todayStr()}`;
+}
+async function exportMasterPlanProgressExcel(proj){
+  const btn = $('#btn-mp-export-xlsx');
+  if(btn) btn.disabled = true;
+  try{
+    const summary = masterPlanProgressSummary(proj.boq);
+    if(!summary){ toast(tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')); return; }
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+    const overviewRows = [
+      [tf('โปรเจกต์','Project'), proj.name||'-'],
+      [tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())],
+      [tf('วิธีคำนวณ','Method'), summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย)','Weighted by BOQ value (qty x unit price)') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย)','Simple average (no unit prices set yet)')],
+      [],
+      [tf('ความคืบหน้ารวมทั้งโปรเจกต์ (%)','Overall project progress (%)'), Number(summary.overallPct.toFixed(1))],
+      [tf('เสร็จแล้ว (100%)','Done (100%)'), summary.doneCount, '/', summary.total],
+      [tf('กำลังทำ','In progress'), summary.activeCount, '/', summary.total],
+      [tf('ยังไม่เริ่ม (0%)','Not started (0%)'), summary.zeroCount, '/', summary.total],
+      [],
+      [tf('หมวดงาน','Category'), tf('จำนวนรายการ','Items'), tf('เสร็จแล้ว','Done'), tf('% ความคืบหน้า','% progress')],
+      ...summary.cats.map(c=> [c.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), c.count, c.done, Number(c.pct.toFixed(1))])
+    ];
+    const groups = boqCategoryGroups(proj.boq);
+    const detailRows = [[
+      tf('ลำดับ','No.'), tf('รหัส','Code'), tf('ชื่องาน','Item name'), tf('หมวดงาน','Category'), tf('โซน','Zone'), tf('ทีมงาน','Team'),
+      tf('ปริมาณ','Qty'), tf('หน่วย','Unit'), tf('ราคาต่อหน่วย','Unit price'), tf('มูลค่า BOQ','BOQ value'),
+      tf('% ความคืบหน้า','% progress'), tf('วันเริ่ม','Start date'), tf('วันสิ้นสุด','End date')
+    ]];
+    let no=0;
+    groups.forEach(g=> g.items.forEach(it=>{
+      no++;
+      const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : '';
+      detailRows.push([
+        no, it.itemCode||'', it.name||'', g.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), it.zone||'', it.team||'',
+        it.qtyTotal==null?'':it.qtyTotal, it.unit||'', it.unitPrice==null?'':it.unitPrice, value,
+        clamp(Number(it.progress)||0,0,100), it.startDate||'', it.endDate||''
+      ]);
+    }));
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(overviewRows), tf('สรุป','Summary').slice(0,31));
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายละเอียดรายการ','Item detail').slice(0,31));
+    window.XLSX.writeFile(wb, mpProgressExportFilenameBase(proj)+'.xlsx');
+    toast(tf('ส่งออก Excel แล้ว','Excel exported'));
+  }catch(err){
+    console.error('Export progress Excel failed', err);
+    toast(tf('ส่งออก Excel ไม่สำเร็จ กรุณาลองอีกครั้ง ('+((err&&err.message)||tf('ข้อผิดพลาดไม่ทราบสาเหตุ','unknown error'))+')', 'Excel export failed, please try again ('+((err&&err.message)||'unknown error')+')'));
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+function masterPlanProgressReportHtml(proj, summary){
+  const groups = boqCategoryGroups(proj.boq);
+  const catTableRows = summary.cats.map(c=>`<tr>
+    <td>${c.cat? escapeHtml(c.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td>
+    <td class="tabular">${c.count}</td>
+    <td class="tabular">${c.done}/${c.count}</td>
+    <td class="tabular">${fmtNum(c.pct,1)}%</td>
+  </tr>`).join('');
+  const detailRows = groups.map(g=>{
+    const catHeader = `<tr class="budget-cat-row"><td colspan="6">📁 ${g.cat? escapeHtml(g.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td></tr>`;
+    const itemRows = g.items.map(it=> `<tr>
+      <td>${escapeHtml(it.itemCode||'')}</td>
+      <td>${escapeHtml(it.name||'')}</td>
+      <td class="tabular">${it.qtyTotal==null?'-':fmtNum(it.qtyTotal,2)}</td>
+      <td>${escapeHtml(it.unit||'')}</td>
+      <td class="tabular">${clamp(Number(it.progress)||0,0,100)}%</td>
+      <td class="tabular">${it.endDate? fmtDateShort(it.endDate) : '-'}</td>
+    </tr>`).join('');
+    return catHeader+itemRows;
+  }).join('');
+  return `
+  <div class="card" style="padding:20px 22px;max-width:900px;margin:0 auto">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:10px;margin-bottom:14px">
+      <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
+      <div class="hint">${fmtDate(todayStr())}</div>
+    </div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
+      <div><div class="hint">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtNum(summary.overallPct,1)}%</div></div>
+      <div><div class="hint">${tf('เสร็จแล้ว','Done')}</div><div style="font-size:22px;font-weight:700;color:var(--mint-600)" class="tabular">${summary.doneCount}/${summary.total}</div></div>
+      <div><div class="hint">${tf('กำลังทำ','In progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
+      <div><div class="hint">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:22px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
+    </div>
+    <table style="margin-bottom:18px"><thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>%</th></tr></thead>
+    <tbody>${catTableRows}</tbody></table>
+    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายละเอียดรายการ','Item detail')}</div>
+    <table><thead><tr><th>${tf('รหัส','Code')}</th><th>${tf('ชื่องาน','Item')}</th><th>${tf('ปริมาณ','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>%</th><th>${tf('กำหนดเสร็จ','Due')}</th></tr></thead>
+    <tbody>${detailRows}</tbody></table>
+  </div>`;
+}
+function exportMasterPlanProgressPdf(proj){
+  const summary = masterPlanProgressSummary(proj.boq);
+  if(!summary){ toast(tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')); return; }
+  const existing = $('#reportPrintable');
+  if(existing) existing.remove(); // only one tab's printable content is meant to exist at a time -- see @media print's #reportPrintable rule
+  const el = document.createElement('div');
+  el.id = 'reportPrintable';
+  el.className = 'mp-print-offscreen';
+  el.innerHTML = masterPlanProgressReportHtml(proj, summary);
+  document.body.appendChild(el);
+  // Fire print on the next frame so the freshly-inserted DOM has had a
+  // chance to lay out -- calling window.print() in the very same tick on
+  // some browsers can still capture a 0-height snapshot of the new node.
+  requestAnimationFrame(()=> window.print());
+  // Left in the DOM (off-screen, see .mp-print-offscreen) rather than
+  // removed right after -- there's no reliable cross-browser "print dialog
+  // closed" event, and leaving it costs nothing since the next render()
+  // elsewhere in the app doesn't touch anything outside its own screen
+  // root. The `existing.remove()` guard above cleans up the previous one
+  // if this runs again.
 }
 function renderMasterPlan(){
   const groups = boqCategoryGroups(P().boq, {includeEmpty:true});
@@ -7165,8 +7294,11 @@ function wireMasterPlan(){
     if(mpExpandedCats.has(key)) mpExpandedCats.delete(key); else mpExpandedCats.add(key);
     render();
   });
-  const summaryToggle = $('#mp-summary-toggle');
-  if(summaryToggle) summaryToggle.onclick = ()=>{ mpSummaryCollapsed = !mpSummaryCollapsed; render(); };
+  $$('#mp-summary-toggle, #mp-summary-toggle-2').forEach(el=> el.onclick = ()=>{ mpSummaryCollapsed = !mpSummaryCollapsed; render(); });
+  const mpExportXlsxBtn = $('#btn-mp-export-xlsx');
+  if(mpExportXlsxBtn) mpExportXlsxBtn.onclick = ()=> exportMasterPlanProgressExcel(P());
+  const mpExportPdfBtn = $('#btn-mp-export-pdf');
+  if(mpExportPdfBtn) mpExportPdfBtn.onclick = ()=> exportMasterPlanProgressPdf(P());
   const expandAllBtn = $('#btn-expand-all-cat');
   if(expandAllBtn) expandAllBtn.onclick = ()=>{
     boqCategoryGroups(P().boq, {includeEmpty:true}).forEach(g=> mpExpandedCats.add(g.cat || '__uncategorized__'));
