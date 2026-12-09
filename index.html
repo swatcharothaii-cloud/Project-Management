@@ -586,8 +586,10 @@ tbody tr:hover{background:var(--surface-2)}
 .gantt-label-col{position:sticky;left:0;z-index:2;background:var(--surface);border-right:1px solid var(--line);padding:0 10px;font-size:12px;display:flex;flex-direction:column;justify-content:center;flex-shrink:0;box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Item row grid: task name+sub, start, end, days, [order date | delivery
    date | status -- the purchasing-plan columns folded in from the old
-   separate "table" view], progress%. */
-.gantt-label-col.item-cols{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px;column-gap:6px;align-items:center}
+   separate "table" view], progress%, หมายเหตุ/note (added right after % per
+   request -- surfaces item.notes, which previously was only reachable by
+   opening the full item-edit modal). */
+.gantt-label-col.item-cols{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 130px;column-gap:6px;align-items:center}
 .gantt-label-col.item-cols>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:var(--ink-500)}
 .gantt-label-col.item-cols .gl-name-cell{display:flex;align-items:center;gap:8px;min-width:0}
 .gantt-label-col.item-cols .gl-taskwrap{min-width:0;overflow:hidden}
@@ -617,7 +619,8 @@ input.gl-mini-input[type="date"]::-webkit-calendar-picker-indicator{padding:2px;
 .gl-progress-input{padding-right:16px!important;text-align:right;-moz-appearance:textfield}
 .gl-progress-input::-webkit-inner-spin-button,.gl-progress-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .gl-pct{position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:9px;color:var(--ink-400);pointer-events:none}
-.gantt-header-row .gantt-label-col{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px;column-gap:6px;align-items:center;font-size:10px;font-weight:700;color:var(--ink-500);text-transform:uppercase;letter-spacing:.02em}
+.gl-note-input{font-size:10px!important;text-align:left}
+.gantt-header-row .gantt-label-col{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 130px;column-gap:6px;align-items:center;font-size:10px;font-weight:700;color:var(--ink-500);text-transform:uppercase;letter-spacing:.02em}
 .gantt-header-row .gantt-label-col>div{text-align:center;white-space:nowrap;overflow:hidden}
 .gantt-header-row .gantt-label-col>div:first-child{text-align:left}
 /* Pin the header row (task-column titles + month/day timeline strip) to the
@@ -6638,7 +6641,7 @@ function ganttChartHtml(groups){
   const totalDays = daysBetween(minDate,maxDate)+1;
   const dayW = ganttDayWidth(totalDays);
   const totalW = totalDays*dayW;
-  const labelW = 918;
+  const labelW = 1054; // was 918 before adding the หมายเหตุ/note column (130px + its column-gap)
   const showTodayLine = today>=minDate && today<=maxDate;
   const todayOffset = daysBetween(minDate,today)*dayW;
 
@@ -6768,6 +6771,7 @@ function ganttChartHtml(groups){
           ${deliveryCell}
           ${statusCell}
           <div class="gl-progress-wrap" data-stop-card-open><input type="number" min="0" max="100" step="5" class="gl-mini-input gl-progress-input" data-progress-item="${item.id}" value="${progress}" title="${tf('ความคืบหน้า (แก้ไขได้)','Progress (editable)')}"><span class="gl-pct">%</span></div>
+          <div data-stop-card-open><input type="text" class="gl-mini-input gl-note-input" data-note-item="${item.id}" value="${escapeHtml(item.notes||'')}" placeholder="${tf('หมายเหตุ','Note')}" title="${escapeHtml(item.notes||tf('หมายเหตุ (แก้ไขได้)','Note (editable)'))}"></div>
         </div>
         <div class="gantt-timeline-col" style="width:${totalW}px">
           ${timelineInner}
@@ -6830,6 +6834,7 @@ function ganttChartHtml(groups){
           <div>${tf('ส่งของ','Delivery')}</div>
           <div>${tf('สถานะ','Status')}</div>
           <div>%</div>
+          <div>${tf('หมายเหตุ','Note')}</div>
         </div>
         <div class="gantt-timeline-col" style="width:${totalW}px">
           <div class="gantt-months">${months.map(m=>`<div class="gantt-month-band" style="width:${m.width}px">${m.label}</div>`).join('')}</div>
@@ -6982,20 +6987,29 @@ function masterPlanProgressReportHtml(proj, summary){
     <td class="tabular">${c.done}/${c.count}</td>
     <td class="tabular">${fmtNum(c.pct,1)}%</td>
   </tr>`).join('');
+  // table-layout:fixed + explicit <colgroup> widths (scoped to .mp-report-table,
+  // not the global `table{}` rule, so this doesn't touch any other table in
+  // the app) -- plain auto layout let the long free-text item names compute
+  // an intrinsic column width wider than the printable page and get clipped
+  // at the page edge instead of wrapping (reported after the first version
+  // of this export). Fixed layout pins every column's width up front so the
+  // browser has no choice but to wrap long cell text within it.
+  const wrapTd = 'style="white-space:normal;overflow-wrap:break-word;word-break:break-word"';
   const detailRows = groups.map(g=>{
     const catHeader = `<tr class="budget-cat-row"><td colspan="6">📁 ${g.cat? escapeHtml(g.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized')}</td></tr>`;
     const itemRows = g.items.map(it=> `<tr>
-      <td>${escapeHtml(it.itemCode||'')}</td>
-      <td>${escapeHtml(it.name||'')}</td>
+      <td ${wrapTd}>${escapeHtml(it.itemCode||'')}</td>
+      <td ${wrapTd}>${escapeHtml(it.name||'')}</td>
       <td class="tabular">${it.qtyTotal==null?'-':fmtNum(it.qtyTotal,2)}</td>
-      <td>${escapeHtml(it.unit||'')}</td>
+      <td ${wrapTd}>${escapeHtml(it.unit||'')}</td>
       <td class="tabular">${clamp(Number(it.progress)||0,0,100)}%</td>
       <td class="tabular">${it.endDate? fmtDateShort(it.endDate) : '-'}</td>
     </tr>`).join('');
     return catHeader+itemRows;
   }).join('');
   return `
-  <div class="card" style="padding:20px 22px;max-width:900px;margin:0 auto">
+  <div class="card" style="padding:20px 22px;width:100%;max-width:900px;margin:0 auto;box-sizing:border-box">
+    <style>.mp-report-table{table-layout:fixed;width:100%}.mp-report-table th,.mp-report-table td{overflow-wrap:break-word;word-break:break-word}</style>
     <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:10px;margin-bottom:14px">
       <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
       <div class="hint">${fmtDate(todayStr())}</div>
@@ -7006,10 +7020,14 @@ function masterPlanProgressReportHtml(proj, summary){
       <div><div class="hint">${tf('กำลังทำ','In progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
       <div><div class="hint">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:22px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
     </div>
-    <table style="margin-bottom:18px"><thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>%</th></tr></thead>
+    <table class="mp-report-table" style="margin-bottom:18px">
+      <colgroup><col style="width:46%"><col style="width:18%"><col style="width:18%"><col style="width:18%"></colgroup>
+      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Items')}</th><th>${tf('เสร็จแล้ว','Done')}</th><th>%</th></tr></thead>
     <tbody>${catTableRows}</tbody></table>
     <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายละเอียดรายการ','Item detail')}</div>
-    <table><thead><tr><th>${tf('รหัส','Code')}</th><th>${tf('ชื่องาน','Item')}</th><th>${tf('ปริมาณ','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>%</th><th>${tf('กำหนดเสร็จ','Due')}</th></tr></thead>
+    <table class="mp-report-table">
+      <colgroup><col style="width:10%"><col style="width:40%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:21%"></colgroup>
+      <thead><tr><th>${tf('รหัส','Code')}</th><th>${tf('ชื่องาน','Item')}</th><th>${tf('ปริมาณ','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>%</th><th>${tf('กำหนดเสร็จ','Due')}</th></tr></thead>
     <tbody>${detailRows}</tbody></table>
   </div>`;
 }
@@ -7324,6 +7342,12 @@ function wireMasterPlan(){
     v = clamp(v,0,100);
     it.progress = v;
     saveData(); render(); toast(tf('อัปเดตความคืบหน้าแล้ว','Progress updated'));
+  });
+  $$('[data-note-item]').forEach(inp=> inp.onchange = ()=>{
+    const it = P().boq.find(i=>i.id===inp.dataset.noteItem);
+    if(!it) return;
+    it.notes = inp.value;
+    saveData(); render(); toast(tf('อัปเดตหมายเหตุแล้ว','Note updated'));
   });
   $$('[data-edit-item]').forEach(b=> b.onclick = (e)=>{
     if(ganttJustDragged){ ganttJustDragged=false; return; }
@@ -9639,6 +9663,133 @@ async function driveSyncCostLog(proj){
   driveSyncState.running = false;
   render();
 }
+// ---- Export: "บันทึกต้นทุนการจัดซื้อ" (Procurement Cost Log) ----
+// Always exports the WHOLE project's cost log (every status, every
+// category) regardless of whatever view/filter/category page happens to be
+// on screen right now -- same reasoning as the Master Plan progress export
+// above: what gets exported should never depend on incidental UI state.
+function clExportFilenameBase(proj){
+  const safe = (proj.name||tf('โปรเจกต์','project')).replace(/[\\/:*?"<>|]/g,'-').trim() || tf('โปรเจกต์','project');
+  return `${safe}-${tf('บันทึกต้นทุนการจัดซื้อ','cost-log')}-${todayStr()}`;
+}
+async function exportCostLogExcel(proj){
+  const btn = $('#btn-cl-export-xlsx');
+  if(btn) btn.disabled = true;
+  try{
+    const all = proj.costLog||[];
+    if(!all.length){ toast(tf('ยังไม่มีบันทึกต้นทุนการจัดซื้อ','No cost log entries yet')); return; }
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+    const grandTotal = all.reduce((s,c)=> s+(c.total||0), 0);
+    const bs = purchaseBudgetStatus(proj);
+    const catTotals = costLogCategoryTotals();
+    const boqCategories = costLogAllCategories(proj);
+    const overviewRows = [
+      [tf('โปรเจกต์','Project'), proj.name||'-'],
+      [tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())],
+      [],
+      [tf('ยอดซื้อรวมทั้งหมด','Total purchases'), grandTotal],
+      [tf('จำนวนรายการ','Entries'), all.length],
+      ...(bs.cap>0? [[tf('งบจัดซื้อ (เพดาน 70% ของ BOQ)','Purchasing cap (70% of BOQ)'), bs.cap]] : []),
+      [],
+      [tf('หมวดงาน','Category'), tf('ยอดที่คอมมิตแล้ว (ไม่รวมรออนุมัติ)','Committed spend (excludes pending)'), tf('จำนวนรายการ','Entries')],
+      ...boqCategories.filter(cat=> catTotals[cat]).map(cat=> [cat, catTotals[cat].cost, catTotals[cat].count])
+    ];
+    const detailRows = [[
+      tf('ลำดับ','No.'), tf('วันที่','Date'), tf('เลขใบสั่งซื้อ','PO No.'), tf('ประเภทงาน','Work type'), tf('ลักษณะงาน','Work nature'),
+      tf('รายการสินค้า','Item'), tf('เชื่อมงาน','Linked task'), tf('หน่วย','Unit'), tf('จำนวน','Qty'), tf('ราคาต่อหน่วย','Unit price'),
+      tf('ยอดเงินรวม','Total'), tf('ผู้สั่ง','Ordered by'), tf('สถานะ','Status'), tf('หมายเหตุ','Note')
+    ]];
+    all.forEach((c,idx)=>{
+      detailRows.push([
+        idx+1, c.date||'', c.po||'', c.workType||'', costLogWorkNatureLabel(c.workNature),
+        c.itemName||'', c.taskId||'', c.unit||'', c.qty==null?'':c.qty, c.unitCost==null?'':c.unitCost,
+        c.total||0, c.orderedBy||'', costLogStatusLabel(c.status), c.note||''
+      ]);
+    });
+    const wb = window.XLSX.utils.book_new();
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(overviewRows), tf('สรุป','Summary').slice(0,31));
+    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายการทั้งหมด','All entries').slice(0,31));
+    window.XLSX.writeFile(wb, clExportFilenameBase(proj)+'.xlsx');
+    toast(tf('ส่งออก Excel แล้ว','Excel exported'));
+  }catch(err){
+    console.error('Export cost log Excel failed', err);
+    toast(tf('ส่งออก Excel ไม่สำเร็จ กรุณาลองอีกครั้ง ('+((err&&err.message)||tf('ข้อผิดพลาดไม่ทราบสาเหตุ','unknown error'))+')', 'Excel export failed, please try again ('+((err&&err.message)||'unknown error')+')'));
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+// table-layout:fixed + <colgroup> widths from the start here (not an
+// afterthought like the Master Plan report's first version) -- long
+// free-text item names/notes need a pinned column width to wrap instead of
+// forcing the table past the printable page edge.
+function costLogReportHtml(proj){
+  const all = proj.costLog||[];
+  const grandTotal = all.reduce((s,c)=> s+(c.total||0), 0);
+  const bs = purchaseBudgetStatus(proj);
+  const boqCategories = costLogAllCategories(proj);
+  const byCat = {};
+  all.forEach(c=>{ const key=c.taskId||''; (byCat[key]=byCat[key]||[]).push(c); });
+  const order = boqCategories.filter(cat=> byCat[cat]);
+  if(byCat['']) order.push('');
+  const wrapTd = 'style="white-space:normal;overflow-wrap:break-word;word-break:break-word"';
+  const catTotals = costLogCategoryTotals();
+  const catTableRows = order.map(cat=>{
+    const stat = catTotals[cat] || {cost:0, count: (byCat[cat]||[]).length};
+    return `<tr>
+      <td ${wrapTd}>${cat? escapeHtml(cat) : tf('ไม่ได้เชื่อมกับหมวดหมู่งาน','Not linked to a category')}</td>
+      <td class="tabular">${(byCat[cat]||[]).length}</td>
+      <td class="tabular">${fmtCurrency(stat.cost)}</td>
+    </tr>`;
+  }).join('');
+  const detailRows = order.map(cat=>{
+    const header = `<tr class="budget-cat-row"><td colspan="8">📁 ${cat? escapeHtml(cat) : tf('ไม่ได้เชื่อมกับหมวดหมู่งาน','Not linked to a category')}</td></tr>`;
+    const items = byCat[cat].map(c=> `<tr>
+      <td class="tabular">${c.date? fmtDateShort(c.date) : '-'}</td>
+      <td ${wrapTd}>${escapeHtml(c.po||'-')}</td>
+      <td ${wrapTd}>${escapeHtml(c.itemName||'-')}</td>
+      <td class="tabular">${c.qty==null?'-':fmtNum(c.qty,2)}</td>
+      <td ${wrapTd}>${escapeHtml(c.unit||'-')}</td>
+      <td class="tabular">${c.unitCost==null?'-':fmtCurrency(c.unitCost)}</td>
+      <td class="tabular">${fmtCurrency(c.total||0)}</td>
+      <td ${wrapTd}>${escapeHtml(costLogStatusLabel(c.status))}</td>
+    </tr>`).join('');
+    return header+items;
+  }).join('');
+  return `
+  <div class="card" style="padding:20px 22px;width:100%;max-width:900px;margin:0 auto;box-sizing:border-box">
+    <style>.cl-report-table{table-layout:fixed;width:100%}.cl-report-table th,.cl-report-table td{overflow-wrap:break-word;word-break:break-word}</style>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:10px;margin-bottom:14px">
+      <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('บันทึกต้นทุนการจัดซื้อ','Procurement Cost Log')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
+      <div class="hint">${fmtDate(todayStr())}</div>
+    </div>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
+      <div><div class="hint">${tf('ยอดซื้อรวมทั้งหมด','Total purchases')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtCurrency(grandTotal)}</div></div>
+      <div><div class="hint">${tf('จำนวนรายการ','Entries')}</div><div style="font-size:22px;font-weight:700" class="tabular">${all.length}</div></div>
+      ${bs.cap>0? `<div><div class="hint">${tf('งบจัดซื้อ (เพดาน 70%)','Purchasing cap (70%)')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtCurrency(bs.cap)}</div></div>` : ''}
+    </div>
+    <table class="cl-report-table" style="margin-bottom:18px">
+      <colgroup><col style="width:56%"><col style="width:20%"><col style="width:24%"></colgroup>
+      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Entries')}</th><th>${tf('ยอดที่คอมมิตแล้ว','Committed spend')}</th></tr></thead>
+    <tbody>${catTableRows}</tbody></table>
+    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายการทั้งหมด','All entries')}</div>
+    <table class="cl-report-table">
+      <colgroup><col style="width:9%"><col style="width:9%"><col style="width:24%"><col style="width:7%"><col style="width:7%"><col style="width:11%"><col style="width:11%"><col style="width:22%"></colgroup>
+      <thead><tr><th>${tf('วันที่','Date')}</th><th>${tf('PO','PO')}</th><th>${tf('รายการสินค้า','Item')}</th><th>${tf('จำนวน','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>${tf('ราคาต่อหน่วย','Unit price')}</th><th>${tf('รวม','Total')}</th><th>${tf('สถานะ','Status')}</th></tr></thead>
+    <tbody>${detailRows}</tbody></table>
+  </div>`;
+}
+function exportCostLogPdf(proj){
+  const all = proj.costLog||[];
+  if(!all.length){ toast(tf('ยังไม่มีบันทึกต้นทุนการจัดซื้อ','No cost log entries yet')); return; }
+  const existing = $('#reportPrintable');
+  if(existing) existing.remove(); // only one tab's printable content is meant to exist at a time -- see @media print's #reportPrintable rule
+  const el = document.createElement('div');
+  el.id = 'reportPrintable';
+  el.className = 'mp-print-offscreen';
+  el.innerHTML = costLogReportHtml(proj);
+  document.body.appendChild(el);
+  requestAnimationFrame(()=> window.print());
+}
 function renderCostLog(proj=P()){
   const all = proj.costLog||[];
   const boqCategories = costLogAllCategories(proj);
@@ -9670,7 +9821,11 @@ function renderCostLog(proj=P()){
   return `
   <div class="page-head">
     <div><h2>${tf('บันทึกต้นทุนการจัดซื้อ','Procurement Cost Log')}</h2><div class="sub">${subHint}</div></div>
-    ${showAddBtn? `<button class="btn primary" id="btn-add-costlog">+ ${tf('เพิ่มรายการ','Add row')}</button>` : ''}
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn ghost sm" id="btn-cl-export-xlsx">📊 Excel</button>
+      <button class="btn ghost sm" id="btn-cl-export-pdf">📄 PDF</button>
+      ${showAddBtn? `<button class="btn primary" id="btn-add-costlog">+ ${tf('เพิ่มรายการ','Add row')}</button>` : ''}
+    </div>
   </div>
   ${costLogSubnavHtml(costLogView)}
   ${breadcrumb}
@@ -9682,6 +9837,10 @@ function wireCostLog(proj=P()){
   if(driveSyncBtn) driveSyncBtn.onclick = ()=> driveSyncCostLog(proj);
   const driveSyncDismissBtn = $('#btn-drive-sync-dismiss');
   if(driveSyncDismissBtn) driveSyncDismissBtn.onclick = ()=>{ driveSyncState=null; render(); };
+  const clExportXlsxBtn = $('#btn-cl-export-xlsx');
+  if(clExportXlsxBtn) clExportXlsxBtn.onclick = ()=> exportCostLogExcel(proj);
+  const clExportPdfBtn = $('#btn-cl-export-pdf');
+  if(clExportPdfBtn) clExportPdfBtn.onclick = ()=> exportCostLogPdf(proj);
   const addBtn = $('#btn-add-costlog');
   if(addBtn) addBtn.onclick = ()=>{
     proj.costLog = proj.costLog||[];
