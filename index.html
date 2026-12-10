@@ -7157,11 +7157,11 @@ function masterPlanProgressReportHtml(proj, summary){
   const wrapTd = 'style="white-space:normal;overflow-wrap:break-word;word-break:break-word"';
 
   const kpiHtml = opts.sections.kpi? `
-    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
-      <div><div class="hint">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtNum(summary.overallPct,1)}%</div></div>
-      <div><div class="hint">${tf('เสร็จแล้ว','Done')}</div><div style="font-size:22px;font-weight:700;color:var(--mint-600)" class="tabular">${summary.doneCount}/${summary.total}</div></div>
-      <div><div class="hint">${tf('กำลังทำ','In progress')}</div><div style="font-size:22px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
-      <div><div class="hint">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:22px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
+    <div style="display:flex;gap:28px;flex-wrap:wrap;margin-bottom:22px">
+      <div><div style="font-size:14px;color:var(--ink-500)">${tf('ความคืบหน้ารวมทั้งโปรเจกต์','Overall progress')}</div><div style="font-size:32px;font-weight:700" class="tabular">${fmtNum(summary.overallPct,1)}%</div></div>
+      <div><div style="font-size:14px;color:var(--ink-500)">${tf('เสร็จแล้ว','Done')}</div><div style="font-size:32px;font-weight:700;color:var(--mint-600)" class="tabular">${summary.doneCount}/${summary.total}</div></div>
+      <div><div style="font-size:14px;color:var(--ink-500)">${tf('กำลังทำ','In progress')}</div><div style="font-size:32px;font-weight:700" class="tabular">${summary.activeCount}/${summary.total}</div></div>
+      <div><div style="font-size:14px;color:var(--ink-500)">${tf('ยังไม่เริ่ม','Not started')}</div><div style="font-size:32px;font-weight:700;color:var(--coral-600)" class="tabular">${summary.zeroCount}/${summary.total}</div></div>
     </div>` : '';
 
   const catTableHtml = opts.sections.catTable? `
@@ -7187,7 +7187,7 @@ function masterPlanProgressReportHtml(proj, summary){
       return catHeader+itemRows;
     }).join('');
     itemDetailHtml = `
-    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายละเอียดรายการ','Item detail')}</div>
+    <div style="font-family:var(--font-display);font-weight:700;font-size:18px;margin-bottom:12px">${tf('รายละเอียดรายการ','Item detail')}</div>
     <table class="mp-report-table">
       <colgroup>${colgroupHtml}</colgroup>
       <thead><tr>${theadHtml}</tr></thead>
@@ -7195,11 +7195,16 @@ function masterPlanProgressReportHtml(proj, summary){
   }
 
   return `
-  <div class="card" style="padding:20px 22px;width:100%;max-width:900px;margin:0 auto;box-sizing:border-box">
-    <style>.mp-report-table{table-layout:fixed;width:100%}.mp-report-table th,.mp-report-table td{overflow-wrap:break-word;word-break:break-word}</style>
-    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:10px;margin-bottom:14px">
-      <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
-      <div class="hint">${fmtDate(todayStr())}</div>
+  <div class="card" style="padding:28px 32px;width:100%;max-width:100%;margin:0 auto;box-sizing:border-box">
+    <style>
+      .mp-report-table{table-layout:fixed;width:100%;font-size:15.5px}
+      .mp-report-table th,.mp-report-table td{overflow-wrap:break-word;word-break:break-word;padding:10px 12px}
+      .mp-report-table thead th{font-size:14.5px}
+      .mp-report-table .budget-cat-row td{font-size:15px}
+    </style>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:14px;margin-bottom:20px">
+      <div><div style="font-family:var(--font-display);font-weight:700;font-size:26px">${tf('สรุปความคืบหน้า (ตามที่ใส่จริง)','Progress summary (as entered)')}</div><div style="font-size:16px;color:var(--ink-500);margin-top:4px">${escapeHtml(proj.name||'-')}</div></div>
+      <div style="font-size:14px;color:var(--ink-500)">${fmtDate(todayStr())}</div>
     </div>
     ${kpiHtml}
     ${catTableHtml}
@@ -10024,10 +10029,18 @@ function costLogReportHtml(proj){
   const catTotals = costLogCategoryTotals();
   const catTableRows = order.map(cat=>{
     const stat = catTotals[cat] || {cost:0, count: (byCat[cat]||[]).length};
+    // Each category's own slice of the 70%-of-BOQ cap, same calc used on the
+    // Cost Log menu's per-category cards (boqCategoryBudget(proj,cat)*0.7) --
+    // shown here as a % so the report reads the same way the in-app view does.
+    const catCap = boqCategoryBudget(proj, cat)*0.7;
+    const catPctHtml = catCap>0
+      ? `${fmtNum(clamp(stat.cost/catCap*100,0,999),0)}%`
+      : '-';
     return `<tr>
       <td ${wrapTd}>${cat? escapeHtml(cat) : tf('ไม่ได้เชื่อมกับหมวดหมู่งาน','Not linked to a category')}</td>
       <td class="tabular">${(byCat[cat]||[]).length}</td>
       <td class="tabular">${fmtCurrency(stat.cost)}</td>
+      <td class="tabular">${catPctHtml}</td>
     </tr>`;
   }).join('');
   const detailRows = order.map(cat=>{
@@ -10044,23 +10057,33 @@ function costLogReportHtml(proj){
     </tr>`).join('');
     return header+items;
   }).join('');
+  const overallCapPct = bs.cap>0? clamp(grandTotal/bs.cap*100,0,999) : null;
   return `
-  <div class="card" style="padding:20px 22px;width:100%;max-width:900px;margin:0 auto;box-sizing:border-box">
-    <style>.cl-report-table{table-layout:fixed;width:100%}.cl-report-table th,.cl-report-table td{overflow-wrap:break-word;word-break:break-word}</style>
-    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-bottom:2px solid var(--purple-600);padding-bottom:10px;margin-bottom:14px">
-      <div><div style="font-family:var(--font-display);font-weight:700;font-size:18px">${tf('บันทึกต้นทุนการจัดซื้อ','Procurement Cost Log')}</div><div class="sub">${escapeHtml(proj.name||'-')}</div></div>
-      <div class="hint">${fmtDate(todayStr())}</div>
+  <div class="card" style="padding:28px 32px;width:100%;max-width:100%;margin:0 auto;box-sizing:border-box">
+    <style>
+      .cl-report-table{table-layout:fixed;width:100%;font-size:15.5px}
+      .cl-report-table th,.cl-report-table td{overflow-wrap:break-word;word-break:break-word;padding:10px 12px}
+      .cl-report-table thead th{font-size:14.5px}
+      .cl-report-table .budget-cat-row td{font-size:15px}
+      .cl-report-kpi{border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:14px 20px;min-width:150px}
+      .cl-report-kpi .lbl{font-size:14px;color:var(--ink-500)}
+      .cl-report-kpi .num{font-size:30px;font-weight:700;display:block;margin-top:4px}
+      .cl-report-kpi .sub-pct{font-size:13px;margin-top:4px;color:var(--ink-500)}
+    </style>
+    <div style="border:1px solid var(--line);border-radius:12px;background:var(--surface-2);padding:18px 22px;display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:20px">
+      <div><div style="font-family:var(--font-display);font-weight:700;font-size:26px">${tf('บันทึกต้นทุนการจัดซื้อ','Procurement Cost Log')}</div><div style="font-size:16px;color:var(--ink-500);margin-top:4px">${escapeHtml(proj.name||'-')}</div></div>
+      <div style="font-size:14px;color:var(--ink-500)">${fmtDate(todayStr())}</div>
     </div>
-    <div style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px">
-      <div><div class="hint">${tf('ยอดซื้อรวมทั้งหมด','Total purchases')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtCurrency(grandTotal)}</div></div>
-      <div><div class="hint">${tf('จำนวนรายการ','Entries')}</div><div style="font-size:22px;font-weight:700" class="tabular">${all.length}</div></div>
-      ${bs.cap>0? `<div><div class="hint">${tf('งบจัดซื้อ (เพดาน 70%)','Purchasing cap (70%)')}</div><div style="font-size:22px;font-weight:700" class="tabular">${fmtCurrency(bs.cap)}</div></div>` : ''}
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:24px">
+      <div class="cl-report-kpi"><span class="lbl">${tf('ยอดซื้อรวมทั้งหมด','Total purchases')}</span><span class="num tabular">${fmtCurrency(grandTotal)}</span>${overallCapPct!=null? `<div class="sub-pct">${fmtNum(overallCapPct,0)}% ${tf('ของเพดาน','of cap')}</div>` : ''}</div>
+      <div class="cl-report-kpi"><span class="lbl">${tf('จำนวนรายการ','Entries')}</span><span class="num tabular">${all.length}</span></div>
+      ${bs.cap>0? `<div class="cl-report-kpi"><span class="lbl">${tf('งบจัดซื้อ (เพดาน 70%)','Purchasing cap (70%)')}</span><span class="num tabular">${fmtCurrency(bs.cap)}</span></div>` : ''}
     </div>
-    <table class="cl-report-table" style="margin-bottom:18px">
-      <colgroup><col style="width:56%"><col style="width:20%"><col style="width:24%"></colgroup>
-      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Entries')}</th><th>${tf('ยอดที่คอมมิตแล้ว','Committed spend')}</th></tr></thead>
+    <table class="cl-report-table" style="margin-bottom:22px">
+      <colgroup><col style="width:44%"><col style="width:14%"><col style="width:26%"><col style="width:16%"></colgroup>
+      <thead><tr><th>${tf('หมวดงาน','Category')}</th><th>${tf('รายการ','Entries')}</th><th>${tf('ยอดที่คอมมิตแล้ว','Committed spend')}</th><th>${tf('% ของเพดาน','% of cap')}</th></tr></thead>
     <tbody>${catTableRows}</tbody></table>
-    <div style="font-family:var(--font-display);font-weight:700;margin-bottom:8px">${tf('รายการทั้งหมด','All entries')}</div>
+    <div style="font-family:var(--font-display);font-weight:700;font-size:18px;margin-bottom:12px">${tf('รายการทั้งหมด','All entries')}</div>
     <table class="cl-report-table">
       <colgroup><col style="width:9%"><col style="width:9%"><col style="width:24%"><col style="width:7%"><col style="width:7%"><col style="width:11%"><col style="width:11%"><col style="width:22%"></colgroup>
       <thead><tr><th>${tf('วันที่','Date')}</th><th>${tf('PO','PO')}</th><th>${tf('รายการสินค้า','Item')}</th><th>${tf('จำนวน','Qty')}</th><th>${tf('หน่วย','Unit')}</th><th>${tf('ราคาต่อหน่วย','Unit price')}</th><th>${tf('รวม','Total')}</th><th>${tf('สถานะ','Status')}</th></tr></thead>
