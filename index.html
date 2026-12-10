@@ -6637,7 +6637,8 @@ function ganttElbowPath(x1,y1,x2,y2){
 // renders (every row will then show the "no date" placeholder). Category
 // grouping respects mpExpandedCats (same collapse/expand state the old
 // table view used) so a long BOQ isn't forced fully open at all times.
-function ganttChartHtml(groups){
+function ganttChartHtml(groups, opts={}){
+  const forceExpanded = !!opts.forceExpanded; // true while a Gantt filter is active, so matching categories show their rows without the user having to expand each one by hand
   const allDatedItems = groups.flatMap(g=>g.items).filter(i=>i.startDate && i.endDate);
   const today = todayStr();
   let minDate, maxDate;
@@ -6717,7 +6718,7 @@ function ganttChartHtml(groups){
   const itemCenterY = {};
   const rowsHtml = groups.map(g=>{
     const key = g.cat || '__uncategorized__';
-    const expanded = mpExpandedCats.has(key);
+    const expanded = forceExpanded || mpExpandedCats.has(key);
     const label = g.cat? escapeHtml(g.cat) : tf('ไม่ระบุหมวดหมู่','Uncategorized');
     const catHeader = `<div class="gantt-row gantt-cat-row" data-toggle-cat="${escapeHtml(key)}" style="cursor:pointer">
       <div class="gantt-label-col gantt-cat-label" style="width:${labelW}px"><span class="mp-cat-chevron">${expanded?'▾':'▸'}</span>📁 ${label} <span class="mp-cat-count">${g.items.length} ${tf('รายการ','item(s)')}</span></div>
@@ -7229,9 +7230,75 @@ function exportMasterPlanProgressPdf(proj){
   // root. The `existing.remove()` guard above cleans up the previous one
   // if this runs again.
 }
+// ---- Gantt filtering (Master Plan & BOQ) ----
+// Session-only (not persisted, not synced) -- same spirit as mpExpandedCats
+// just below: a view preference for whatever the user is looking at right
+// now, not project data, so it resets to "show everything" on next visit
+// rather than surprising them with a filtered view they forgot they left on.
+let mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'' };
+const MP_GANTT_STATUS_FILTERS = [
+  {v:'all', th:'ทั้งหมด', en:'All'},
+  {v:'on-track', th:'อยู่ในแผน', en:'On track'},
+  {v:'near-due', th:'ใกล้ครบกำหนด', en:'Near due'},
+  {v:'overdue', th:'เกินกำหนด', en:'Overdue'},
+  {v:'done', th:'เสร็จแล้ว', en:'Done'},
+];
+function mpGanttFiltersActive(f){
+  return f.status!=='all' || f.category!=='all' || f.team!=='all' || f.zone!=='all' || !!(f.q&&f.q.trim());
+}
+// Applied to the *includeEmpty* category groups (so a category filter can
+// still find a currently-empty category), unlike every other consumer of
+// boqCategoryGroups() -- categories left with zero matching items after
+// filtering are dropped entirely rather than shown as empty headers, since
+// an empty category row would just be noise while actively narrowing a search.
+function mpApplyGanttFilters(groups, f){
+  if(!mpGanttFiltersActive(f)) return groups;
+  const q = (f.q||'').trim().toLowerCase();
+  return groups
+    .filter(g=> f.category==='all' || (g.cat||'')===f.category)
+    .map(g=> ({ cat:g.cat, items: g.items.filter(it=>{
+      if(f.status!=='all' && itemScheduleStatus(it)!==f.status) return false;
+      if(f.team!=='all' && (it.team||'')!==f.team) return false;
+      if(f.zone!=='all' && (it.zone||'')!==f.zone) return false;
+      if(q && !(it.name||'').toLowerCase().includes(q) && !(it.itemCode||'').toLowerCase().includes(q)) return false;
+      return true;
+    })}))
+    .filter(g=> g.items.length>0);
+}
+function mpGanttFilterBarHtml(boq){
+  const f = mpGanttFilters;
+  const active = mpGanttFiltersActive(f);
+  const categoryOptions = Array.from(new Set(boq.map(i=>i.category||'').filter(Boolean)));
+  const teamOptions = Array.from(new Set(boq.map(i=>i.team||'').filter(Boolean))).sort();
+  const zoneOptions = Array.from(new Set(boq.map(i=>i.zone||'').filter(Boolean))).sort();
+  const statusChips = MP_GANTT_STATUS_FILTERS.map(s=> `<button class="btn ${f.status===s.v?'primary':'ghost'} sm" data-mp-gantt-status="${s.v}">${tf(s.th,s.en)}</button>`).join('');
+  return `
+  <div class="card" style="padding:12px 14px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input type="text" id="mp-gantt-filter-q" placeholder="${tf('ค้นหาชื่องาน/รหัส...','Search name or code...')}" value="${escapeHtml(f.q)}" style="flex:1;min-width:160px;max-width:280px">
+      <select id="mp-gantt-filter-category">
+        <option value="all">${tf('ทุกหมวดงาน','All categories')}</option>
+        ${categoryOptions.map(c=>`<option value="${escapeHtml(c)}" ${f.category===c?'selected':''}>${escapeHtml(c)}</option>`).join('')}
+      </select>
+      <select id="mp-gantt-filter-team">
+        <option value="all">${tf('ทุกทีม','All teams')}</option>
+        ${teamOptions.map(t=>`<option value="${escapeHtml(t)}" ${f.team===t?'selected':''}>${escapeHtml(t)}</option>`).join('')}
+      </select>
+      <select id="mp-gantt-filter-zone">
+        <option value="all">${tf('ทุกโซน','All zones')}</option>
+        ${zoneOptions.map(z=>`<option value="${escapeHtml(z)}" ${f.zone===z?'selected':''}>${escapeHtml(z)}</option>`).join('')}
+      </select>
+      ${active? `<button class="btn ghost sm" id="mp-gantt-filter-clear">✕ ${tf('ล้างตัวกรอง','Clear filters')}</button>` : ''}
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${statusChips}</div>
+  </div>`;
+}
 function renderMasterPlan(){
   const groups = boqCategoryGroups(P().boq, {includeEmpty:true});
   const mpSummary = masterPlanProgressSummary(P().boq);
+  const filtersActive = mpGanttFiltersActive(mpGanttFilters);
+  const filteredGroups = mpApplyGanttFilters(groups, mpGanttFilters);
+  const filteredItemCount = filteredGroups.reduce((s,g)=> s+g.items.length, 0);
   return `
   <div class="page-head">
     <div><h2>${tf('แผนงานหลัก & BOQ','Master Plan & BOQ')}</h2><div class="sub">${tf('แยกตามหมวดงานหลักอ้างอิงตาม BOQ จริง ใส่โซน ทีมงาน ปริมาณรวมตามสัญญา และช่วงเวลาทำงาน ระบบคำนวณเป้าหมายรายวันให้อัตโนมัติ','Grouped by main work category from the real BOQ -- enter zone, team, contract quantity and date range, the daily target is calculated automatically.')}</div></div>
@@ -7246,11 +7313,15 @@ function renderMasterPlan(){
     <span><i style="background:var(--coral-500)"></i>${tf('เกินกำหนด','Overdue')}</span>
     <span><i style="background:var(--mint-500)"></i>${tf('เสร็จแล้ว (100%)','Done (100%)')}</span>
   </div>
+  ${P().boq.length? mpGanttFilterBarHtml(P().boq) : ''}
   ${groups.length>1? `<div class="mp-expand-controls">
     <button class="btn ghost sm" id="btn-expand-all-cat">${tf('ขยายทั้งหมด','Expand all')}</button>
     <button class="btn ghost sm" id="btn-collapse-all-cat">${tf('ย่อทั้งหมด','Collapse all')}</button>
+    ${filtersActive? `<span class="hint" style="align-self:center">${tf('กำลังกรอง: พบ ','Filtering: found ')}${filteredItemCount} ${tf('รายการ','item(s)')}</span>` : ''}
   </div>` : ''}
-  ${P().boq.length===0? `<div class="empty"><span class="ic">📋</span>${tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')}<br>${tf('กด “เพิ่มรายการงาน” เพื่อเริ่มต้น','Tap “Add work item” to get started')}</div>` : `<div class="mp-full-bleed">${ganttChartHtml(groups)}</div>`}
+  ${P().boq.length===0? `<div class="empty"><span class="ic">📋</span>${tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')}<br>${tf('กด “เพิ่มรายการงาน” เพื่อเริ่มต้น','Tap “Add work item” to get started')}</div>`
+    : filtersActive && !filteredGroups.length? `<div class="empty"><span class="ic">🔍</span>${tf('ไม่พบรายการที่ตรงกับตัวกรอง','No items match these filters')}</div>`
+    : `<div class="mp-full-bleed">${ganttChartHtml(filtersActive? filteredGroups : groups, {forceExpanded:filtersActive})}</div>`}
   <div class="card tint">
     <b style="font-family:var(--font-display)">${tf('นำเข้าแบบเร็ว (วางข้อความ)','Quick import (paste text)')}</b>
     <div class="sub" style="margin:6px 0 10px">${tf('รูปแบบต่อบรรทัด:','One item per line, format:')} <span class="tabular">${tf('ชื่องาน, ปริมาณ, หน่วย, วันเริ่ม(YYYY-MM-DD), วันสิ้นสุด(YYYY-MM-DD), โซน(ไม่บังคับ), หมวดงาน(ไม่บังคับ), ทีมงาน(ไม่บังคับ)','name, quantity, unit, start(YYYY-MM-DD), end(YYYY-MM-DD), zone(optional), category(optional), team(optional)')}</span></div>
@@ -7501,6 +7572,26 @@ function wireMasterPlan(){
   };
   const collapseAllBtn = $('#btn-collapse-all-cat');
   if(collapseAllBtn) collapseAllBtn.onclick = ()=>{ mpExpandedCats.clear(); render(); };
+  // Gantt filter bar -- the search box only updates the in-memory filter
+  // string on every keystroke (oninput) and applies it on blur/Enter
+  // (onchange), same pattern as the Defect List search box above, so typing
+  // doesn't get interrupted by a full re-render stealing focus mid-word.
+  // The dropdowns and status chips apply immediately since picking one is a
+  // single discrete action, not an in-progress keystroke.
+  const filterQInput = $('#mp-gantt-filter-q');
+  if(filterQInput){
+    filterQInput.oninput = ()=>{ mpGanttFilters.q = filterQInput.value; };
+    filterQInput.onchange = ()=>{ mpGanttFilters.q = filterQInput.value; render(); };
+  }
+  const filterCategorySel = $('#mp-gantt-filter-category');
+  if(filterCategorySel) filterCategorySel.onchange = ()=>{ mpGanttFilters.category = filterCategorySel.value; render(); };
+  const filterTeamSel = $('#mp-gantt-filter-team');
+  if(filterTeamSel) filterTeamSel.onchange = ()=>{ mpGanttFilters.team = filterTeamSel.value; render(); };
+  const filterZoneSel = $('#mp-gantt-filter-zone');
+  if(filterZoneSel) filterZoneSel.onchange = ()=>{ mpGanttFilters.zone = filterZoneSel.value; render(); };
+  $$('[data-mp-gantt-status]').forEach(b=> b.onclick = ()=>{ mpGanttFilters.status = b.dataset.mpGanttStatus; render(); });
+  const filterClearBtn = $('#mp-gantt-filter-clear');
+  if(filterClearBtn) filterClearBtn.onclick = ()=>{ mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'' }; render(); };
   $$('[data-date-item]').forEach(inp=> inp.onchange = ()=>{
     const it = P().boq.find(i=>i.id===inp.dataset.dateItem);
     if(!it || !inp.value) return;
