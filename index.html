@@ -6771,9 +6771,10 @@ function ganttChartHtml(groups, opts={}){
         ${thumbPhotoIds.length>1? `<span class="mp-thumb-count">+${thumbPhotoIds.length-1}</span>` : ''}
       </div>`;
       return `<div class="gantt-row">
-        <div class="gantt-label-col item-cols" style="width:${labelW}px" data-edit-item="${item.id}">
+        <div class="gantt-label-col item-cols" style="width:${labelW}px">
           <div class="gl-name-cell">
             ${thumbBox}
+            <button class="iconbtn" data-edit-item="${item.id}" title="${tf('แก้ไขรายละเอียดงาน','Edit item details')}" style="width:22px;height:22px;font-size:11px;flex:none">✏️</button>
             <div class="gl-taskwrap"><div class="gl-task"><span class="mp-status-dot ${status}"></span><span class="mp-procure-dot ${procStatusKey}"></span><span class="gl-task-name">${escapeHtml(item.name)}</span></div>${sub? `<div class="gl-sub">${escapeHtml(sub)}</div>` : ''}</div>
           </div>
           <div data-stop-card-open><input type="date" class="gl-mini-input" data-date-item="${item.id}" data-date-field="startDate" value="${item.startDate||''}" title="${tf('วันเริ่ม (แก้ไขได้)','Start date (editable)')}"></div>
