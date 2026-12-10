@@ -7235,7 +7235,7 @@ function exportMasterPlanProgressPdf(proj){
 // just below: a view preference for whatever the user is looking at right
 // now, not project data, so it resets to "show everything" on next visit
 // rather than surprising them with a filtered view they forgot they left on.
-let mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'' };
+let mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'', progressMin:'', progressMax:'' };
 const MP_GANTT_STATUS_FILTERS = [
   {v:'all', th:'ทั้งหมด', en:'All'},
   {v:'on-track', th:'อยู่ในแผน', en:'On track'},
@@ -7244,7 +7244,8 @@ const MP_GANTT_STATUS_FILTERS = [
   {v:'done', th:'เสร็จแล้ว', en:'Done'},
 ];
 function mpGanttFiltersActive(f){
-  return f.status!=='all' || f.category!=='all' || f.team!=='all' || f.zone!=='all' || !!(f.q&&f.q.trim());
+  return f.status!=='all' || f.category!=='all' || f.team!=='all' || f.zone!=='all' || !!(f.q&&f.q.trim())
+    || f.progressMin!=='' || f.progressMax!=='';
 }
 // Applied to the *includeEmpty* category groups (so a category filter can
 // still find a currently-empty category), unlike every other consumer of
@@ -7261,6 +7262,9 @@ function mpApplyGanttFilters(groups, f){
       if(f.team!=='all' && (it.team||'')!==f.team) return false;
       if(f.zone!=='all' && (it.zone||'')!==f.zone) return false;
       if(q && !(it.name||'').toLowerCase().includes(q) && !(it.itemCode||'').toLowerCase().includes(q)) return false;
+      const prog = (it.progress==null || it.progress==='') ? 0 : Number(it.progress);
+      if(f.progressMin!=='' && !(prog >= Number(f.progressMin))) return false;
+      if(f.progressMax!=='' && !(prog <= Number(f.progressMax))) return false;
       return true;
     })}))
     .filter(g=> g.items.length>0);
@@ -7291,6 +7295,12 @@ function mpGanttFilterBarHtml(boq){
       ${active? `<button class="btn ghost sm" id="mp-gantt-filter-clear">✕ ${tf('ล้างตัวกรอง','Clear filters')}</button>` : ''}
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">${statusChips}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:12.5px;color:var(--ink-500,#64748b)">${tf('% ความคืบหน้า','% Progress')}</span>
+      <input type="number" id="mp-gantt-filter-progress-min" min="0" max="100" placeholder="${tf('จาก','Min')}" value="${escapeHtml(f.progressMin)}" style="width:72px">
+      <span style="font-size:12.5px;color:var(--ink-500,#64748b)">–</span>
+      <input type="number" id="mp-gantt-filter-progress-max" min="0" max="100" placeholder="${tf('ถึง','Max')}" value="${escapeHtml(f.progressMax)}" style="width:72px">
+    </div>
   </div>`;
 }
 function renderMasterPlan(){
@@ -7590,8 +7600,18 @@ function wireMasterPlan(){
   const filterZoneSel = $('#mp-gantt-filter-zone');
   if(filterZoneSel) filterZoneSel.onchange = ()=>{ mpGanttFilters.zone = filterZoneSel.value; render(); };
   $$('[data-mp-gantt-status]').forEach(b=> b.onclick = ()=>{ mpGanttFilters.status = b.dataset.mpGanttStatus; render(); });
+  const filterProgressMinInput = $('#mp-gantt-filter-progress-min');
+  if(filterProgressMinInput){
+    filterProgressMinInput.oninput = ()=>{ mpGanttFilters.progressMin = filterProgressMinInput.value; };
+    filterProgressMinInput.onchange = ()=>{ mpGanttFilters.progressMin = filterProgressMinInput.value; render(); };
+  }
+  const filterProgressMaxInput = $('#mp-gantt-filter-progress-max');
+  if(filterProgressMaxInput){
+    filterProgressMaxInput.oninput = ()=>{ mpGanttFilters.progressMax = filterProgressMaxInput.value; };
+    filterProgressMaxInput.onchange = ()=>{ mpGanttFilters.progressMax = filterProgressMaxInput.value; render(); };
+  }
   const filterClearBtn = $('#mp-gantt-filter-clear');
-  if(filterClearBtn) filterClearBtn.onclick = ()=>{ mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'' }; render(); };
+  if(filterClearBtn) filterClearBtn.onclick = ()=>{ mpGanttFilters = { status:'all', category:'all', team:'all', zone:'all', q:'', progressMin:'', progressMax:'' }; render(); };
   $$('[data-date-item]').forEach(inp=> inp.onchange = ()=>{
     const it = P().boq.find(i=>i.id===inp.dataset.dateItem);
     if(!it || !inp.value) return;
