@@ -1477,6 +1477,17 @@ function fmtNum(n,dec){ if(n==null||isNaN(n)) return '-'; dec = dec==null?1:dec;
 // 2 decimals so unit prices/variances stay legible, prefixed with ฿ rather
 // than a locale currency code since this app is single-currency (THB) only.
 function fmtCurrency(n){ if(n==null||isNaN(n)) return '-'; const v=Number(n); return '฿'+v.toLocaleString(state.lang==='en'?'en-US':'th-TH',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+// A spend-vs-cap percentage (committed ÷ cap × 100) can come out very high
+// when a BOQ line's priced estimate turns out far too low for what was
+// actually bought -- a real, not-broken situation, but printing the exact
+// number (e.g. "381%") next to a bar that's already maxed out reads as a
+// glitch rather than "way over budget". This only caps the printed label at
+// a round "200%+" past that point -- the real % (used for color level and
+// for anything computed from it) is untouched, this is display-only.
+function fmtCapPct(pct){
+  if(pct==null||isNaN(pct)) return '-';
+  return pct>200? '200%+' : fmtNum(clamp(pct,0,999),0)+'%';
+}
 
 function toast(msg){
   const t=$('#toast'); t.textContent=msg; t.classList.add('show');
@@ -9384,7 +9395,7 @@ function costLogTotalCardHtml(total, proj){
       <span class="num tabular" style="font-size:19px">${fmtCurrency(total)} <span class="hint" style="font-size:13px;font-weight:400">/ ${fmtCurrency(cap)}</span></span>
     </div>
     <div class="progress ${level==='over'?'bad':level==='warn'?'warn':'ok'}" style="margin-top:8px"><i style="width:${clamp(pct,0,100)}%"></i></div>
-    <div class="sub" style="margin-top:4px">${fmtNum(clamp(pct,0,999),0)}% ${tf('ของงบจัดซื้อ','of purchasing cap')}</div>
+    <div class="sub" style="margin-top:4px">${fmtCapPct(pct)} ${tf('ของงบจัดซื้อ','of purchasing cap')}</div>
   </div>`;
 }
 // Horizontal bar breakdown of every logged entry's total (regardless of
@@ -9508,7 +9519,7 @@ function renderCostLogMenu(all, boqCategories, proj=P()){
       const pct = stat.total/catCap*100;
       const level = stat.total>=catCap? 'over' : stat.total>=catWarnAt? 'warn' : 'ok';
       return `<div class="progress ${level==='over'?'bad':level==='warn'?'warn':'ok'}" style="margin-top:8px;height:6px"><i style="width:${clamp(pct,0,100)}%"></i></div>
-      <div class="hint" style="margin-top:4px;font-size:11px">${fmtNum(clamp(pct,0,999),0)}% ${tf('ของงบหมวดนี้ (เพดาน 70%)','of category budget (70% cap)')}</div>`;
+      <div class="hint" style="margin-top:4px;font-size:11px">${fmtCapPct(pct)} ${tf('ของงบหมวดนี้ (เพดาน 70%)','of category budget (70% cap)')}</div>`;
     })() : '';
     return `<button class="cl-cat-card" data-cl-view="category" data-cl-category="${escapeHtml(cat)}">
       <div class="cl-cat-card-name">📁 ${escapeHtml(cat)}</div>
@@ -10034,7 +10045,7 @@ function costLogReportHtml(proj){
     // shown here as a % so the report reads the same way the in-app view does.
     const catCap = boqCategoryBudget(proj, cat)*0.7;
     const catPctHtml = catCap>0
-      ? `${fmtNum(clamp(stat.cost/catCap*100,0,999),0)}%`
+      ? fmtCapPct(stat.cost/catCap*100)
       : '-';
     return `<tr>
       <td ${wrapTd}>${cat? escapeHtml(cat) : tf('ไม่ได้เชื่อมกับหมวดหมู่งาน','Not linked to a category')}</td>
@@ -10057,7 +10068,7 @@ function costLogReportHtml(proj){
     </tr>`).join('');
     return header+items;
   }).join('');
-  const overallCapPct = bs.cap>0? clamp(grandTotal/bs.cap*100,0,999) : null;
+  const overallCapPct = bs.cap>0? grandTotal/bs.cap*100 : null;
   return `
   <div class="card" style="padding:28px 32px;width:100%;max-width:100%;margin:0 auto;box-sizing:border-box">
     <style>
@@ -10075,7 +10086,7 @@ function costLogReportHtml(proj){
       <div style="font-size:14px;color:var(--ink-500)">${fmtDate(todayStr())}</div>
     </div>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:24px">
-      <div class="cl-report-kpi"><span class="lbl">${tf('ยอดซื้อรวมทั้งหมด','Total purchases')}</span><span class="num tabular">${fmtCurrency(grandTotal)}</span>${overallCapPct!=null? `<div class="sub-pct">${fmtNum(overallCapPct,0)}% ${tf('ของเพดาน','of cap')}</div>` : ''}</div>
+      <div class="cl-report-kpi"><span class="lbl">${tf('ยอดซื้อรวมทั้งหมด','Total purchases')}</span><span class="num tabular">${fmtCurrency(grandTotal)}</span>${overallCapPct!=null? `<div class="sub-pct">${fmtCapPct(overallCapPct)} ${tf('ของเพดาน','of cap')}</div>` : ''}</div>
       <div class="cl-report-kpi"><span class="lbl">${tf('จำนวนรายการ','Entries')}</span><span class="num tabular">${all.length}</span></div>
       ${bs.cap>0? `<div class="cl-report-kpi"><span class="lbl">${tf('งบจัดซื้อ (เพดาน 70%)','Purchasing cap (70%)')}</span><span class="num tabular">${fmtCurrency(bs.cap)}</span></div>` : ''}
     </div>
@@ -11161,7 +11172,7 @@ function renderBudget(){
   const capAlert = capLevel==='over'
     ? `<div class="role-note" style="margin-bottom:16px;background:var(--coral-50);border-color:var(--coral-500);color:var(--coral-600)">🔴 ${tf('ใช้จ่ายเกินงบจัดซื้อแล้ว (เพดาน 70% ของ BOQ รวม)','Spending has exceeded the purchasing cap (70% of total BOQ)')} — ${tf('ใช้ไป','Spent')} ${fmtCurrency(totalActualAll)} / ${tf('เพดาน','cap')} ${fmtCurrency(purchaseCap)}</div>`
     : capLevel==='warn'
-    ? `<div class="role-note" style="margin-bottom:16px;background:var(--amber-50);border-color:var(--amber-500)">🟡 ${tf('ใกล้ถึงเพดานงบจัดซื้อแล้ว (เพดาน 70% ของ BOQ รวม)','Approaching the purchasing cap (70% of total BOQ)')} — ${tf('ใช้ไป','Spent')} ${fmtCurrency(totalActualAll)} / ${tf('เพดาน','cap')} ${fmtCurrency(purchaseCap)} (${fmtNum(capPct,0)}%)</div>`
+    ? `<div class="role-note" style="margin-bottom:16px;background:var(--amber-50);border-color:var(--amber-500)">🟡 ${tf('ใกล้ถึงเพดานงบจัดซื้อแล้ว (เพดาน 70% ของ BOQ รวม)','Approaching the purchasing cap (70% of total BOQ)')} — ${tf('ใช้ไป','Spent')} ${fmtCurrency(totalActualAll)} / ${tf('เพดาน','cap')} ${fmtCurrency(purchaseCap)} (${fmtCapPct(capPct)})</div>`
     : '';
   return `
   <div class="page-head">
@@ -11174,7 +11185,7 @@ function renderBudget(){
     <div class="card kpi"><div class="stat"><span class="lbl">${remaining>=0?'✅':'🔴'} ${tf('คงเหลืองบประมาณสุทธิ','Remaining budget')}</span><span class="num tabular" style="font-size:19px;color:${remaining>=0?'var(--mint-600)':'var(--coral-600)'}">${fmtCurrency(remaining)}</span></div></div>
     <div class="card kpi"><div class="stat"><span class="lbl">🛒 ${tf('งบจัดซื้อ (เพดาน 70% ของ BOQ)','Purchasing cap (70% of BOQ)')}</span><span class="num tabular" style="font-size:19px">${fmtCurrency(purchaseCap)}</span></div>
       <div class="progress ${capLevel==='over'?'bad':capLevel==='warn'?'warn':'ok'}" style="margin-top:8px"><i style="width:${clamp(capPct,0,100)}%"></i></div>
-      <div class="sub" style="margin-top:4px">${tf('ใช้ไปแล้ว','Used')} ${fmtNum(clamp(capPct,0,999),0)}% ${tf('ของเพดาน','of cap')} · ${tf('แจ้งเตือนที่','warns at')} ${fmtCurrency(purchaseWarnAt)}</div>
+      <div class="sub" style="margin-top:4px">${tf('ใช้ไปแล้ว','Used')} ${fmtCapPct(capPct)} ${tf('ของเพดาน','of cap')} · ${tf('แจ้งเตือนที่','warns at')} ${fmtCurrency(purchaseWarnAt)}</div>
     </div>
     <div class="card kpi"><div class="stat"><span class="lbl">🧾 ${tf('ต้นทุนจากบันทึกจัดซื้อ','Cost log spend')}</span><span class="num tabular" style="font-size:19px">${fmtCurrency(costLogTotalAll)}</span></div>
       <div class="sub" style="margin-top:4px">${costLogCountAll} ${tf('รายการที่บันทึกไว้','logged entries')}</div>
