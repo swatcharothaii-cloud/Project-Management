@@ -5734,6 +5734,84 @@ function parseDelimitedText(text){
   const useTab = lines.some(l=>l.includes('\t'));
   return lines.map(l=> useTab? l.split('\t').map(s=>s.trim()) : parseCsvLine(l));
 }
+// ---- Shared Excel (.xlsx) export styling helpers ----
+// The Excel exports below (Master Plan progress, Cost Log) load
+// "xlsx-js-style" instead of the plain "xlsx" build -- same reader (it's a
+// fork of SheetJS 0.18.5, so BOQ-import reading below is unaffected) but it
+// also knows how to WRITE cell styles (fills/fonts/borders/number formats),
+// which the plain build silently drops. That's what lets these reports come
+// out as an actually-designed sheet -- a brand-purple title band, styled
+// table headers, right-aligned/number-formatted figures, zebra rows and
+// auto-sized columns -- instead of a bare grid of unstyled raw values.
+const XLSX_CDN_URL = 'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js';
+const XC = { purple:'4F46E5', purpleDk:'3730A3', ink:'1E1B31', white:'FFFFFF', line:'D7D4EC', zebra:'F7F8FE' };
+function xBorder(color){ const b={style:'thin', color:{rgb:color||XC.line}}; return {top:b,bottom:b,left:b,right:b}; }
+function xTitleStyle(){
+  return { font:{name:'Tahoma', sz:15, bold:true, color:{rgb:XC.white}}, fill:{patternType:'solid', fgColor:{rgb:XC.purple}}, alignment:{vertical:'center', horizontal:'left', wrapText:true} };
+}
+function xHeaderStyle(){
+  return { font:{name:'Tahoma', sz:10.5, bold:true, color:{rgb:XC.white}}, fill:{patternType:'solid', fgColor:{rgb:XC.purple}}, alignment:{vertical:'center', horizontal:'center', wrapText:true}, border:xBorder(XC.purpleDk) };
+}
+function xLabelStyle(){
+  return { font:{name:'Tahoma', sz:10.5, bold:true, color:{rgb:XC.ink}}, alignment:{vertical:'center'} };
+}
+function xCellStyle(o){
+  o = o||{};
+  return { font:{name:'Tahoma', sz:10.5, color:{rgb:XC.ink}}, alignment:{horizontal:o.align||'left', vertical:'center', wrapText:!!o.wrap}, border:xBorder(), fill: o.zebra? {patternType:'solid', fgColor:{rgb:XC.zebra}} : undefined, numFmt:o.numFmt };
+}
+// Builds sheet rows while remembering, per cell, the style that should land
+// there once the sheet object exists (aoa_to_sheet needs the plain values
+// first; styles are stamped on afterward via xApplyHints) -- this lets an
+// "overview" sheet mix plain label:value rows, a KPI block and a styled
+// table in one sheet without pre-computing row-index arithmetic by hand.
+function xRowBuilder(){
+  const rows = []; const hints = [];
+  return {
+    push(cells, cellStyles){
+      const r = rows.length; rows.push(cells);
+      if(cellStyles) cellStyles.forEach((cs,c)=>{ if(cs) hints.push({r,c,cs}); });
+      return r;
+    },
+    rows, hints
+  };
+}
+function xSetCellStyle(ws, r, c, style){
+  const addr = window.XLSX.utils.encode_cell({r,c});
+  if(!ws[addr]) ws[addr] = {t:'z', v:''};
+  ws[addr].s = style;
+}
+function xApplyHints(ws, hints){ hints.forEach(h=> xSetCellStyle(ws, h.r, h.c, h.cs)); }
+// Sizes every column to fit its widest cell -- Thai glyphs read noticeably
+// wider than Latin ones at the same point size, so those count for more --
+// clamped to a sane min/max so one long note can't blow the sheet out wide.
+function xAutoCols(rows, opts){
+  opts = opts||{};
+  const min = opts.min||8, max = opts.max||46;
+  const nCols = rows.reduce((m,row)=> Math.max(m, row.length), 0);
+  const widths = new Array(nCols).fill(min);
+  rows.forEach(row=> row.forEach((v,ci)=>{
+    if(v==null || v==='') return;
+    let w = 0;
+    for(const ch of String(v)) w += /[฀-๿一-鿿]/.test(ch)? 1.6 : 1;
+    w += 2;
+    if(w>widths[ci]) widths[ci]=w;
+  }));
+  return widths.map((w,i)=> ({ wch: clamp(Math.round((opts.overrides&&opts.overrides[i]!=null)? opts.overrides[i] : w), min, max) }));
+}
+// Styles a sheet built from a `colDefs` array (each {key,label,numeric?,
+// center?,wrap?,numFmt?,wch?}) -- a styled header row plus zebra-striped,
+// number-formatted/aligned data rows -- shared by every "flat table" export
+// sheet (item detail, cost log entries) so they all look consistent.
+function xStyleTableSheet(ws, rows, colDefs){
+  colDefs.forEach((d,c)=> xSetCellStyle(ws, 0, c, xHeaderStyle()));
+  ws['!rows'] = ws['!rows']||[]; ws['!rows'][0] = {hpt:24};
+  for(let r=1;r<rows.length;r++){
+    const zebra = (r-1)%2===1;
+    colDefs.forEach((d,c)=> xSetCellStyle(ws, r, c, xCellStyle({zebra, align:d.numeric?'right':(d.center?'center':'left'), numFmt:d.numFmt, wrap:d.wrap})));
+  }
+  const overrides = {}; colDefs.forEach((d,c)=>{ if(d.wch!=null) overrides[c]=d.wch; });
+  ws['!cols'] = xAutoCols(rows, {min:8, max:42, overrides});
+}
 function loadScriptOnce(src){
   return new Promise((resolve,reject)=>{
     if(document.querySelector(`script[data-dyn-src="${src}"]`)){
@@ -5749,7 +5827,7 @@ function loadScriptOnce(src){
   });
 }
 async function parseXlsxFile(file){
-  await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+  await loadScriptOnce(XLSX_CDN_URL);
   const buf = await file.arrayBuffer();
   const wb = window.XLSX.read(buf, {type:'array'});
   const ws = wb.Sheets[wb.SheetNames[0]];
@@ -7049,61 +7127,74 @@ async function exportMasterPlanProgressExcel(proj){
     const summary = masterPlanProgressSummary(proj.boq);
     if(!summary){ toast(tf('ยังไม่มีรายการงานใน BOQ','No BOQ items yet')); return; }
     const opts = mpExportOpts;
-    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+    await loadScriptOnce(XLSX_CDN_URL);
     const wb = window.XLSX.utils.book_new();
-    // Overview sheet: project/date/method rows always included (cheap, never
-    // empty); the KPI block and category-breakdown block below them are each
-    // only appended when their matching topic checkbox is on.
-    const overviewRows = [
-      [tf('โปรเจกต์','Project'), proj.name||'-'],
-      [tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())],
-      [tf('วิธีคำนวณ','Method'), summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย)','Weighted by BOQ value (qty x unit price)') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย)','Simple average (no unit prices set yet)')],
-    ];
+    // Overview sheet: a styled title band, then project/date/method rows
+    // (cheap, never empty), then the KPI block and category-breakdown table
+    // -- each only appended when its matching topic checkbox is on. Built
+    // with xRowBuilder so cell styles travel alongside the data instead of
+    // needing separately-maintained row-index math.
+    const ob = xRowBuilder();
+    ob.push([tf('สรุปความคืบหน้าโปรเจกต์ (Master Plan)','Project progress summary (Master Plan)'),'','',''], [xTitleStyle(),xTitleStyle(),xTitleStyle(),xTitleStyle()]);
+    ob.push([tf('โปรเจกต์','Project'), proj.name||'-'], [xLabelStyle(), xCellStyle()]);
+    ob.push([tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())], [xLabelStyle(), xCellStyle()]);
+    ob.push([tf('วิธีคำนวณ','Method'), summary.hasValue? tf('ถ่วงน้ำหนักตามมูลค่า BOQ (ปริมาณ × ราคาต่อหน่วย)','Weighted by BOQ value (qty x unit price)') : tf('เฉลี่ยเท่ากันทุกรายการ (ยังไม่ได้ตั้งราคาต่อหน่วย)','Simple average (no unit prices set yet)')], [xLabelStyle(), xCellStyle({wrap:true})]);
     if(opts.sections.kpi){
-      overviewRows.push(
-        [],
-        [tf('ความคืบหน้ารวมทั้งโปรเจกต์ (%)','Overall project progress (%)'), Number(summary.overallPct.toFixed(1))],
-        [tf('เสร็จแล้ว (100%)','Done (100%)'), summary.doneCount, '/', summary.total],
-        [tf('กำลังทำ','In progress'), summary.activeCount, '/', summary.total],
-        [tf('ยังไม่เริ่ม (0%)','Not started (0%)'), summary.zeroCount, '/', summary.total]
-      );
+      ob.push([]);
+      ob.push([tf('ความคืบหน้ารวมทั้งโปรเจกต์ (%)','Overall project progress (%)'), Number(summary.overallPct.toFixed(1))], [xLabelStyle(), xCellStyle({align:'right', numFmt:'0.0"%"'})]);
+      ob.push([tf('เสร็จแล้ว (100%)','Done (100%)'), summary.doneCount, '/', summary.total], [xLabelStyle(), xCellStyle({align:'right'}), xCellStyle({align:'center'}), xCellStyle({align:'right'})]);
+      ob.push([tf('กำลังทำ','In progress'), summary.activeCount, '/', summary.total], [xLabelStyle(), xCellStyle({align:'right'}), xCellStyle({align:'center'}), xCellStyle({align:'right'})]);
+      ob.push([tf('ยังไม่เริ่ม (0%)','Not started (0%)'), summary.zeroCount, '/', summary.total], [xLabelStyle(), xCellStyle({align:'right'}), xCellStyle({align:'center'}), xCellStyle({align:'right'})]);
     }
     if(opts.sections.catTable){
-      overviewRows.push(
-        [],
-        [tf('หมวดงาน','Category'), tf('จำนวนรายการ','Items'), tf('เสร็จแล้ว','Done'), tf('% ความคืบหน้า','% progress')],
-        ...summary.cats.map(c=> [c.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), c.count, c.done, Number(c.pct.toFixed(1))])
-      );
+      ob.push([]);
+      ob.push([tf('หมวดงาน','Category'), tf('จำนวนรายการ','Items'), tf('เสร็จแล้ว','Done'), tf('% ความคืบหน้า','% progress')], [xHeaderStyle(),xHeaderStyle(),xHeaderStyle(),xHeaderStyle()]);
+      summary.cats.forEach((c,i)=>{
+        const zebra = i%2===1;
+        ob.push([c.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized'), c.count, c.done, Number(c.pct.toFixed(1))], [xCellStyle({zebra}), xCellStyle({zebra,align:'center'}), xCellStyle({zebra,align:'center'}), xCellStyle({zebra,align:'right',numFmt:'0.0"%"'})]);
+      });
     }
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(overviewRows), tf('สรุป','Summary').slice(0,31));
+    const wsOverview = window.XLSX.utils.aoa_to_sheet(ob.rows);
+    wsOverview['!merges'] = [{s:{r:0,c:0}, e:{r:0,c:3}}];
+    wsOverview['!rows'] = [{hpt:26}];
+    xApplyHints(wsOverview, ob.hints);
+    wsOverview['!cols'] = xAutoCols(ob.rows, {min:10, max:52});
+    window.XLSX.utils.book_append_sheet(wb, wsOverview, tf('สรุป','Summary').slice(0,31));
     if(opts.sections.itemDetail){
       const groups = boqCategoryGroups(proj.boq);
-      const header = [tf('ลำดับ','No.'), tf('รหัส','Code'), tf('ชื่องาน','Item name'), tf('หมวดงาน','Category')];
-      if(opts.cols.zone) header.push(tf('โซน','Zone'));
-      if(opts.cols.team) header.push(tf('ทีมงาน','Team'));
-      if(opts.cols.qty) header.push(tf('ปริมาณ','Qty'), tf('หน่วย','Unit'));
-      if(opts.cols.value) header.push(tf('ราคาต่อหน่วย','Unit price'), tf('มูลค่า BOQ','BOQ value'));
-      if(opts.cols.progress) header.push(tf('% ความคืบหน้า','% progress'));
-      if(opts.cols.dates) header.push(tf('วันเริ่ม','Start date'), tf('วันสิ้นสุด','End date'));
-      if(opts.cols.notes) header.push(tf('หมายเหตุ','Notes'));
-      const detailRows = [header];
+      const colDefs = [
+        {key:'no', numeric:true, label:tf('ลำดับ','No.'), wch:7},
+        {key:'code', label:tf('รหัส','Code')},
+        {key:'name', wrap:true, label:tf('ชื่องาน','Item name'), wch:30},
+        {key:'cat', label:tf('หมวดงาน','Category')}
+      ];
+      if(opts.cols.zone) colDefs.push({key:'zone', wrap:true, label:tf('โซน','Zone')});
+      if(opts.cols.team) colDefs.push({key:'team', wrap:true, label:tf('ทีมงาน','Team')});
+      if(opts.cols.qty) colDefs.push({key:'qty', numeric:true, numFmt:'#,##0.##', label:tf('ปริมาณ','Qty')}, {key:'unit', center:true, label:tf('หน่วย','Unit')});
+      if(opts.cols.value) colDefs.push({key:'unitPrice', numeric:true, numFmt:'#,##0.00', label:tf('ราคาต่อหน่วย','Unit price')}, {key:'value', numeric:true, numFmt:'#,##0.00', label:tf('มูลค่า BOQ','BOQ value')});
+      if(opts.cols.progress) colDefs.push({key:'progress', numeric:true, numFmt:'0"%"', label:tf('% ความคืบหน้า','% progress')});
+      if(opts.cols.dates) colDefs.push({key:'start', center:true, label:tf('วันเริ่ม','Start date')}, {key:'end', center:true, label:tf('วันสิ้นสุด','End date')});
+      if(opts.cols.notes) colDefs.push({key:'notes', wrap:true, label:tf('หมายเหตุ','Notes'), wch:28});
+      const detailRows = [colDefs.map(d=>d.label)];
       let no=0;
       groups.forEach(g=> g.items.forEach(it=>{
         no++;
-        const row = [no, it.itemCode||'', it.name||'', g.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized')];
-        if(opts.cols.zone) row.push(it.zone||'');
-        if(opts.cols.team) row.push(it.team||'');
-        if(opts.cols.qty) row.push(it.qtyTotal==null?'':it.qtyTotal, it.unit||'');
+        const rec = {no, code:it.itemCode||'', name:it.name||'', cat:g.cat||tf('ไม่ระบุหมวดหมู่','Uncategorized')};
+        if(opts.cols.zone) rec.zone = it.zone||'';
+        if(opts.cols.team) rec.team = it.team||'';
+        if(opts.cols.qty){ rec.qty = it.qtyTotal==null?'':it.qtyTotal; rec.unit = it.unit||''; }
         if(opts.cols.value){
           const value = (it.unitPrice!=null && it.qtyTotal!=null)? it.qtyTotal*it.unitPrice : '';
-          row.push(it.unitPrice==null?'':it.unitPrice, value);
+          rec.unitPrice = it.unitPrice==null?'':it.unitPrice; rec.value = value;
         }
-        if(opts.cols.progress) row.push(clamp(Number(it.progress)||0,0,100));
-        if(opts.cols.dates) row.push(it.startDate||'', it.endDate||'');
-        if(opts.cols.notes) row.push(it.notes||'');
-        detailRows.push(row);
+        if(opts.cols.progress) rec.progress = clamp(Number(it.progress)||0,0,100);
+        if(opts.cols.dates){ rec.start = it.startDate||''; rec.end = it.endDate||''; }
+        if(opts.cols.notes) rec.notes = it.notes||'';
+        detailRows.push(colDefs.map(d=> rec[d.key]));
       }));
-      window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายละเอียดรายการ','Item detail').slice(0,31));
+      const wsDetail = window.XLSX.utils.aoa_to_sheet(detailRows);
+      xStyleTableSheet(wsDetail, detailRows, colDefs);
+      window.XLSX.utils.book_append_sheet(wb, wsDetail, tf('รายละเอียดรายการ','Item detail').slice(0,31));
     }
     window.XLSX.writeFile(wb, mpProgressExportFilenameBase(proj)+'.xlsx');
     toast(tf('ส่งออก Excel แล้ว','Excel exported'));
@@ -9983,37 +10074,64 @@ async function exportCostLogExcel(proj){
   try{
     const all = proj.costLog||[];
     if(!all.length){ toast(tf('ยังไม่มีบันทึกต้นทุนการจัดซื้อ','No cost log entries yet')); return; }
-    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js');
+    await loadScriptOnce(XLSX_CDN_URL);
     const grandTotal = all.reduce((s,c)=> s+(c.total||0), 0);
     const bs = purchaseBudgetStatus(proj);
     const catTotals = costLogCategoryTotals();
     const boqCategories = costLogAllCategories(proj);
-    const overviewRows = [
-      [tf('โปรเจกต์','Project'), proj.name||'-'],
-      [tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())],
-      [],
-      [tf('ยอดซื้อรวมทั้งหมด','Total purchases'), grandTotal],
-      [tf('จำนวนรายการ','Entries'), all.length],
-      ...(bs.cap>0? [[tf('งบจัดซื้อ (เพดาน 70% ของ BOQ)','Purchasing cap (70% of BOQ)'), bs.cap]] : []),
-      [],
-      [tf('หมวดงาน','Category'), tf('ยอดที่คอมมิตแล้ว (ไม่รวมรออนุมัติ)','Committed spend (excludes pending)'), tf('จำนวนรายการ','Entries')],
-      ...boqCategories.filter(cat=> catTotals[cat]).map(cat=> [cat, catTotals[cat].cost, catTotals[cat].count])
-    ];
-    const detailRows = [[
-      tf('ลำดับ','No.'), tf('วันที่','Date'), tf('เลขใบสั่งซื้อ','PO No.'), tf('ประเภทงาน','Work type'), tf('ลักษณะงาน','Work nature'),
-      tf('รายการสินค้า','Item'), tf('เชื่อมงาน','Linked task'), tf('หน่วย','Unit'), tf('จำนวน','Qty'), tf('ราคาต่อหน่วย','Unit price'),
-      tf('ยอดเงินรวม','Total'), tf('ผู้สั่ง','Ordered by'), tf('สถานะ','Status'), tf('หมายเหตุ','Note')
-    ]];
-    all.forEach((c,idx)=>{
-      detailRows.push([
-        idx+1, c.date||'', c.po||'', c.workType||'', costLogWorkNatureLabel(c.workNature),
-        c.itemName||'', c.taskId||'', c.unit||'', c.qty==null?'':c.qty, c.unitCost==null?'':c.unitCost,
-        c.total||0, c.orderedBy||'', costLogStatusLabel(c.status), c.note||''
-      ]);
-    });
     const wb = window.XLSX.utils.book_new();
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(overviewRows), tf('สรุป','Summary').slice(0,31));
-    window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(detailRows), tf('รายการทั้งหมด','All entries').slice(0,31));
+    // Overview sheet: styled title band, project/date label rows, a KPI
+    // block (total spend / entry count / cap, when there is one) and the
+    // per-category breakdown table -- built with xRowBuilder (see the
+    // Master Plan export above for why) so styling travels with the data.
+    const ob = xRowBuilder();
+    ob.push([tf('สรุปบันทึกต้นทุนการจัดซื้อ','Procurement cost log summary'),'',''], [xTitleStyle(),xTitleStyle(),xTitleStyle()]);
+    ob.push([tf('โปรเจกต์','Project'), proj.name||'-'], [xLabelStyle(), xCellStyle()]);
+    ob.push([tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())], [xLabelStyle(), xCellStyle()]);
+    ob.push([]);
+    ob.push([tf('ยอดซื้อรวมทั้งหมด','Total purchases'), grandTotal], [xLabelStyle(), xCellStyle({align:'right', numFmt:'#,##0.00'})]);
+    ob.push([tf('จำนวนรายการ','Entries'), all.length], [xLabelStyle(), xCellStyle({align:'right'})]);
+    if(bs.cap>0) ob.push([tf('งบจัดซื้อ (เพดาน 70% ของ BOQ)','Purchasing cap (70% of BOQ)'), bs.cap], [xLabelStyle(), xCellStyle({align:'right', numFmt:'#,##0.00'})]);
+    ob.push([]);
+    ob.push([tf('หมวดงาน','Category'), tf('ยอดที่คอมมิตแล้ว (ไม่รวมรออนุมัติ)','Committed spend (excludes pending)'), tf('จำนวนรายการ','Entries')], [xHeaderStyle(),xHeaderStyle(),xHeaderStyle()]);
+    boqCategories.filter(cat=> catTotals[cat]).forEach((cat,i)=>{
+      const zebra = i%2===1;
+      ob.push([cat, catTotals[cat].cost, catTotals[cat].count], [xCellStyle({zebra}), xCellStyle({zebra,align:'right',numFmt:'#,##0.00'}), xCellStyle({zebra,align:'center'})]);
+    });
+    const wsOverview = window.XLSX.utils.aoa_to_sheet(ob.rows);
+    wsOverview['!merges'] = [{s:{r:0,c:0}, e:{r:0,c:2}}];
+    wsOverview['!rows'] = [{hpt:26}];
+    xApplyHints(wsOverview, ob.hints);
+    wsOverview['!cols'] = xAutoCols(ob.rows, {min:10, max:52});
+    window.XLSX.utils.book_append_sheet(wb, wsOverview, tf('สรุป','Summary').slice(0,31));
+    const colDefs = [
+      {key:'no', numeric:true, label:tf('ลำดับ','No.'), wch:7},
+      {key:'date', center:true, label:tf('วันที่','Date')},
+      {key:'po', label:tf('เลขใบสั่งซื้อ','PO No.')},
+      {key:'workType', label:tf('ประเภทงาน','Work type')},
+      {key:'workNature', label:tf('ลักษณะงาน','Work nature')},
+      {key:'item', wrap:true, label:tf('รายการสินค้า','Item'), wch:28},
+      {key:'task', label:tf('เชื่อมงาน','Linked task')},
+      {key:'unit', center:true, label:tf('หน่วย','Unit')},
+      {key:'qty', numeric:true, numFmt:'#,##0.##', label:tf('จำนวน','Qty')},
+      {key:'unitCost', numeric:true, numFmt:'#,##0.00', label:tf('ราคาต่อหน่วย','Unit price')},
+      {key:'total', numeric:true, numFmt:'#,##0.00', label:tf('ยอดเงินรวม','Total')},
+      {key:'orderedBy', label:tf('ผู้สั่ง','Ordered by')},
+      {key:'status', center:true, label:tf('สถานะ','Status')},
+      {key:'note', wrap:true, label:tf('หมายเหตุ','Note'), wch:26}
+    ];
+    const detailRows = [colDefs.map(d=>d.label)];
+    all.forEach((c,idx)=>{
+      const rec = {
+        no:idx+1, date:c.date||'', po:c.po||'', workType:c.workType||'', workNature:costLogWorkNatureLabel(c.workNature),
+        item:c.itemName||'', task:c.taskId||'', unit:c.unit||'', qty:c.qty==null?'':c.qty, unitCost:c.unitCost==null?'':c.unitCost,
+        total:c.total||0, orderedBy:c.orderedBy||'', status:costLogStatusLabel(c.status), note:c.note||''
+      };
+      detailRows.push(colDefs.map(d=> rec[d.key]));
+    });
+    const wsDetail = window.XLSX.utils.aoa_to_sheet(detailRows);
+    xStyleTableSheet(wsDetail, detailRows, colDefs);
+    window.XLSX.utils.book_append_sheet(wb, wsDetail, tf('รายการทั้งหมด','All entries').slice(0,31));
     window.XLSX.writeFile(wb, clExportFilenameBase(proj)+'.xlsx');
     toast(tf('ส่งออก Excel แล้ว','Excel exported'));
   }catch(err){
