@@ -5278,6 +5278,11 @@ function renderModalRoot(){
   // HTML, which sits inside .screen -- an ancestor with a transform during
   // its mount animation that would otherwise trap and misplace it (same
   // reason every other modal in this function is rendered here too).
+  // Checked first so it layers on top of whatever else is on screen --
+  // the Report tab itself (no other modal open) or the History modal's
+  // past-log view (historyModalOpen stays true underneath; closing the
+  // lightbox just falls through to that check below again).
+  if(rpPhotoLightboxUrl) return rpPhotoLightboxHtml();
   if(JOB_BID_MODE) return cjobPhotoLightboxHtml();
   // punchAnnotating is checked first: it opens *on top of* whatever else is
   // on screen (a checklist-photo or defect-photo draw/highlight session, or
@@ -5443,7 +5448,7 @@ function resetTransient(){
   projectDraft=null; editingProjectId=null; boqImport=null; ppImport=null;
   dailyDraft=null; dailyEntryDraft={itemSearch:'',itemId:'',qty:'',note:''};
   contractorDraft=null; editingContractorId=null; contractorHistoryId=null;
-  historyModalOpen=false; historyViewing=false;
+  historyModalOpen=false; historyViewing=false; rpPhotoLightboxUrl=null; rpPhotoLightboxCaption='';
   procureTrashOpen=false;
   costLogStatusFilter='all'; costLogView='menu'; costLogCategory='';
   editingInspectionId=null; inspectionDraft=null;
@@ -5500,6 +5505,7 @@ function wireGlobal(){
   wireCjobDetailModal();
   wireCjobShareImageModal();
   wirePpImportModal();
+  wireRpPhotoLightbox();
 }
 
 /* ============================= SCREEN: HUB (ALL PROJECTS) ============================= */
@@ -10085,7 +10091,7 @@ async function exportCostLogExcel(proj){
     // per-category breakdown table -- built with xRowBuilder (see the
     // Master Plan export above for why) so styling travels with the data.
     const ob = xRowBuilder();
-    ob.push([tf('สรุปบันทึกต้นทุนการจัดซื้อ','Procurement cost log summary'),'',''], [xTitleStyle(),xTitleStyle(),xTitleStyle()]);
+    ob.push([tf('สรุปบันทึกต้นทุนการจัดซื้อ','Procurement cost log summary'),'','','',''], [xTitleStyle(),xTitleStyle(),xTitleStyle(),xTitleStyle(),xTitleStyle()]);
     ob.push([tf('โปรเจกต์','Project'), proj.name||'-'], [xLabelStyle(), xCellStyle()]);
     ob.push([tf('วันที่ส่งออก','Export date'), fmtDate(todayStr())], [xLabelStyle(), xCellStyle()]);
     ob.push([]);
@@ -10093,13 +10099,18 @@ async function exportCostLogExcel(proj){
     ob.push([tf('จำนวนรายการ','Entries'), all.length], [xLabelStyle(), xCellStyle({align:'right'})]);
     if(bs.cap>0) ob.push([tf('งบจัดซื้อ (เพดาน 70% ของ BOQ)','Purchasing cap (70% of BOQ)'), bs.cap], [xLabelStyle(), xCellStyle({align:'right', numFmt:'#,##0.00'})]);
     ob.push([]);
-    ob.push([tf('หมวดงาน','Category'), tf('ยอดที่คอมมิตแล้ว (ไม่รวมรออนุมัติ)','Committed spend (excludes pending)'), tf('จำนวนรายการ','Entries')], [xHeaderStyle(),xHeaderStyle(),xHeaderStyle()]);
+    ob.push([tf('หมวดงาน','Category'), tf('ยอดที่คอมมิตแล้ว (ไม่รวมรออนุมัติ)','Committed spend (excludes pending)'), tf('เพดานต้นทุน (70% ของ BOQ)','Cost cap (70% of BOQ)'), tf('% ของเพดาน','% of cap'), tf('จำนวนรายการ','Entries')], [xHeaderStyle(),xHeaderStyle(),xHeaderStyle(),xHeaderStyle(),xHeaderStyle()]);
     boqCategories.filter(cat=> catTotals[cat]).forEach((cat,i)=>{
       const zebra = i%2===1;
-      ob.push([cat, catTotals[cat].cost, catTotals[cat].count], [xCellStyle({zebra}), xCellStyle({zebra,align:'right',numFmt:'#,##0.00'}), xCellStyle({zebra,align:'center'})]);
+      const catCap = boqCategoryBudget(proj, cat)*0.7;
+      const catPct = catCap>0? (catTotals[cat].cost/catCap*100) : null;
+      ob.push(
+        [cat, catTotals[cat].cost, catCap>0?catCap:'', catPct!=null?Number(catPct.toFixed(1)):'', catTotals[cat].count],
+        [xCellStyle({zebra}), xCellStyle({zebra,align:'right',numFmt:'#,##0.00'}), xCellStyle({zebra,align:'right',numFmt:'#,##0.00'}), xCellStyle({zebra,align:'right',numFmt:'0.0"%"'}), xCellStyle({zebra,align:'center'})]
+      );
     });
     const wsOverview = window.XLSX.utils.aoa_to_sheet(ob.rows);
-    wsOverview['!merges'] = [{s:{r:0,c:0}, e:{r:0,c:2}}];
+    wsOverview['!merges'] = [{s:{r:0,c:0}, e:{r:0,c:4}}];
     wsOverview['!rows'] = [{hpt:26}];
     xApplyHints(wsOverview, ob.hints);
     wsOverview['!cols'] = xAutoCols(ob.rows, {min:10, max:52});
@@ -14270,6 +14281,15 @@ function wirePunchAnnotateModal(){
 
 /* ============================= SCREEN: REPORT ============================= */
 let reportPhotoCache = {}; // id -> dataUrl
+// The daily-report photo grid (refreshReportPhotos() below) used to render
+// each photo as a plain <img> with no click handler at all -- no way to
+// view it bigger than the ~110px grid thumbnail. reportPhotosLoaded holds
+// the last-loaded photo list (full dataUrl already resolved, so the
+// lightbox needs no async id lookup like the data-thumb-id pattern
+// elsewhere in the app) and rpPhotoLightboxUrl/rpPhotoLightboxCaption hold
+// which one (if any) is currently shown full-size.
+let reportPhotosLoaded = [];
+let rpPhotoLightboxUrl = null, rpPhotoLightboxCaption = '';
 async function loadReportPhotos(log, reqs){
   const out=[];
   // Each idbGet() is caught individually rather than letting one rejected
@@ -14398,11 +14418,13 @@ async function refreshReportPhotos(date){
     const reqs = reqsForDate(date);
     const photos = await loadReportPhotos(log, reqs);
     if(!grid) return;
+    reportPhotosLoaded = photos;
     if(photos.length){
-      grid.innerHTML = photos.map(p=> p.kind==='pdf'?
+      grid.innerHTML = photos.map((p,idx)=> p.kind==='pdf'?
         `<figure class="rp-pdf-figure"><a href="${p.dataUrl}" target="_blank" rel="noopener"><div class="rp-pdf-icon">📄</div></a><figcaption>${escapeHtml(p.name||'PDF')}${p.caption? ' — '+escapeHtml(p.caption) : ''}</figcaption></figure>`
-        : `<figure><img src="${p.dataUrl}"><figcaption>${escapeHtml(p.caption||tf('ภาพหน้างาน','site photo'))}</figcaption></figure>`
+        : `<figure><img src="${p.dataUrl}" data-rp-photo-open="${idx}" style="cursor:zoom-in"><figcaption>${escapeHtml(p.caption||tf('ภาพหน้างาน','site photo'))}</figcaption></figure>`
       ).join('');
+      wireReportPhotoClicks();
     } else {
       // loadReportPhotos() silently drops any photo id it couldn't read (see
       // its own per-photo try/catch), so an expected count > 0 with zero
@@ -14421,6 +14443,33 @@ async function refreshReportPhotos(date){
     console.error('Failed to load report photos', err);
     if(grid) grid.innerHTML = `<span class="sub" style="color:var(--coral-600)">${tf('โหลดรูปภาพไม่สำเร็จ (เบราว์เซอร์นี้อาจบล็อกการจัดเก็บรูปภาพ)','Failed to load photos (this browser may be blocking photo storage)')}</span>`;
   }
+}
+// Wires the just-set #rp-photogrid's [data-rp-photo-open] thumbnails to open
+// the full-size lightbox below. Called right after refreshReportPhotos()
+// patches grid.innerHTML (that patch happens outside the normal
+// render()/wireScreen() cycle, so this can't just wait for the next wire
+// pass -- the handlers would never get attached otherwise), from both of
+// refreshReportPhotos()'s two callers (the Report tab and the History
+// modal's past-log view).
+function wireReportPhotoClicks(){
+  $$('[data-rp-photo-open]').forEach(img=> img.onclick = ()=>{
+    const p = reportPhotosLoaded[Number(img.dataset.rpPhotoOpen)];
+    if(!p) return;
+    rpPhotoLightboxUrl = p.dataUrl; rpPhotoLightboxCaption = p.caption||'';
+    render();
+  });
+}
+function rpPhotoLightboxHtml(){
+  if(!rpPhotoLightboxUrl) return '';
+  return `<div class="lightbox-overlay" id="rp-photo-lightbox">
+    <button class="lightbox-close" id="rp-photo-lightbox-close" title="${tf('ปิด','Close')}">✕</button>
+    <img src="${rpPhotoLightboxUrl}" alt="">
+    ${rpPhotoLightboxCaption? `<div class="sub" style="color:#fff;margin-top:10px;text-align:center">${escapeHtml(rpPhotoLightboxCaption)}</div>` : ''}
+  </div>`;
+}
+function wireRpPhotoLightbox(){
+  const closeBtn = $('#rp-photo-lightbox-close'); if(closeBtn) closeBtn.onclick = ()=>{ rpPhotoLightboxUrl=null; render(); };
+  const overlay = $('#rp-photo-lightbox'); if(overlay) overlay.addEventListener('click', e=>{ if(e.target===overlay){ rpPhotoLightboxUrl=null; render(); } });
 }
 function wireReport(){
   refreshReportPhotos(state.reportDate);
