@@ -9600,7 +9600,19 @@ function renderCostLogMenu(all, boqCategories, proj=P()){
     if(!catStats[key]) catStats[key] = {count:0, total:0};
     catStats[key].count++; catStats[key].total += (c.total||0);
   });
-  const cards = boqCategories.map(cat=>{
+  // Standard (BOQ_CATEGORIES) categories with zero logged entries are hidden
+  // here -- a project that doesn't use every one of the 18 standard work
+  // types (or hasn't logged purchases against some of them yet) would
+  // otherwise show a wall of empty "0 รายการ ฿0.00" cards alongside whatever
+  // categories actually have activity. A custom/extra category (one not in
+  // BOQ_CATEGORIES, e.g. one added via BOQ import) always stays visible even
+  // at zero entries, since those were deliberately added for this project.
+  const visibleCategories = boqCategories.filter(cat=>{
+    if(!BOQ_CATEGORIES.includes(cat)) return true;
+    const stat = catStats[cat];
+    return !!(stat && stat.count>0);
+  });
+  const cards = visibleCategories.map(cat=>{
     const stat = catStats[cat] || {count:0, total:0};
     // Each category's own slice of the 70%-of-BOQ cap -- shown as current /
     // cap plus a thin progress bar, same ok/warn/over coloring as the
@@ -9636,7 +9648,9 @@ function renderCostLogMenu(all, boqCategories, proj=P()){
     <div class="card kpi"><div class="stat"><span class="lbl">🧾 ${tf('จำนวนรายการ','Entries')}</span><span class="num tabular" style="font-size:19px">${all.length}</span></div></div>
   </div>
   ${costLogCategoryChartHtml(all, proj)}
-  ${boqCategories.length? `<div class="cl-cat-grid">${cards}${unlinkedCard}</div>` : `<div class="empty"><span class="ic">📁</span>${tf('เพิ่มรายการงานในแผนงานหลักก่อน เพื่อให้มีหมวดงานให้เลือก','Add work items in the Master Plan first so there are categories to pick from')}</div>`}
+  ${!boqCategories.length? `<div class="empty"><span class="ic">📁</span>${tf('เพิ่มรายการงานในแผนงานหลักก่อน เพื่อให้มีหมวดงานให้เลือก','Add work items in the Master Plan first so there are categories to pick from')}</div>`
+    : (visibleCategories.length || unlinkedStat)? `<div class="cl-cat-grid">${cards}${unlinkedCard}</div>`
+    : `<div class="empty"><span class="ic">📁</span>${tf('ยังไม่มีรายการต้นทุนในหมวดงานมาตรฐาน','No cost entries logged in any standard category yet')}</div>`}
   `;
 }
 // The sub-nav shown on every Cost Log page (เมนูหมวดงาน / หน้ารวม) -- a
