@@ -9668,6 +9668,15 @@ function costLogAllCategories(proj){
   const extra = used.filter(c=>!BOQ_CATEGORIES.includes(c));
   return BOQ_CATEGORIES.concat(extra);
 }
+// Used only by the Drive PO-sync folder matcher below: strips the leading
+// "N. "/"N." numbering and all whitespace so a Drive folder named without
+// the space after the number (or with stray spaces around a "/") still
+// matches its category -- e.g. "1.งานเตรียมการ / ป้องกันหน้างาน" normalizes
+// the same as "1. งานเตรียมการ/ป้องกันหน้างาน". Any other text difference
+// (an actual misspelling) still fails to match, on purpose.
+function driveNormalizeCategoryName(s){
+  return (s||'').trim().replace(/^\d+\.\s*/, '').replace(/\s+/g, '');
+}
 /* ============================= GOOGLE DRIVE PURCHASE-ORDER SYNC =============================
    Pulls purchase-order files (PDF/image) out of a project's Google Drive
    folder tree and auto-creates Cost Log entries from them, reading each
@@ -9989,14 +9998,24 @@ async function driveSyncCostLog(proj){
   try{
     const subfolders = await driveListSubfolders(proj.driveFolderId, apiKey);
     const categories = costLogAllCategories(proj);
-    // Only folders whose name exactly matches a known category are used --
-    // anything else found in that Drive folder is silently ignored rather
-    // than guessed at.
-    const matched = subfolders.filter(f=> categories.includes((f.name||'').trim()));
+    // Folders are matched to a known category after normalizing away the
+    // "N. " / "N." leading number (real-world Drive folders are often
+    // numbered/ordered manually and end up missing the space after the dot,
+    // or with extra/missing spaces around a "/") -- so "1.งานเตรียมการ /
+    // ป้องกันหน้างาน" still matches the category "1. งานเตรียมการ/ป้องกันหน้างาน".
+    // Anything whose remaining text doesn't match any category exactly is
+    // still silently ignored rather than guessed at -- this only forgives
+    // numbering/whitespace differences, not a genuinely different name.
+    const matched = [];
+    subfolders.forEach(f=>{
+      const norm = driveNormalizeCategoryName(f.name);
+      const cat = categories.find(c=> driveNormalizeCategoryName(c)===norm);
+      if(cat) matched.push({id:f.id, name:cat});
+    });
     let allFiles = [];
     for(const folder of matched){
       const files = await driveListFilesInFolder(folder.id, apiKey);
-      files.forEach(f=> allFiles.push(Object.assign({}, f, {category: folder.name.trim()})));
+      files.forEach(f=> allFiles.push(Object.assign({}, f, {category: folder.name})));
     }
     allFiles = allFiles.filter(f=> !seen.has(f.id));
     driveSyncState.total = allFiles.length;
