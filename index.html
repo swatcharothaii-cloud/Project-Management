@@ -10023,6 +10023,19 @@ async function driveSyncCostLog(proj){
   }
   proj.driveSyncedFileIds = proj.driveSyncedFileIds || [];
   const seen = new Set(proj.driveSyncedFileIds);
+  // Real incident (Dec 2026): a sync run reported every file imported
+  // successfully (with correct OCR'd amounts in the log) yet costLog.length
+  // never moved -- because a Firestore onSnapshot update landed mid-run.
+  // applyCloudProject() replaces state.projects[idx] wholesale rather than
+  // mutating it in place, so the `proj` object this function was handed at
+  // click time silently stopped being the live one; every entry pushed onto
+  // it after that point was invisible to saveData() (which serializes
+  // state.projects, not this stale reference) and to anyone else. A sync
+  // this slow (OCR-heavy, many files) gives that race plenty of time to
+  // land. Re-resolving the live object by id right before each write -- not
+  // trusting the closed-over `proj` for anything mutated -- closes that gap.
+  const projectId = proj.id;
+  const liveProj = ()=> state.projects.find(p=>p.id===projectId) || proj;
   driveSyncState = {running:true, done:0, total:0, imported:0, skipped:0, failed:0, log:[]};
   render();
   try{
@@ -10095,9 +10108,11 @@ async function driveSyncCostLog(proj){
         else if(!confident) noteParts.push(tf('โปรดตรวจสอบยอดเงิน','please double-check the amount'));
         if(!itemName) noteParts.push(tf('กรุณากรอกชื่อรายการสินค้า','please fill in the item name'));
         entry.note = noteParts.join(' — ');
-        proj.costLog = proj.costLog || [];
-        proj.costLog.push(entry);
-        proj.driveSyncedFileIds.push(f.id);
+        const cur = liveProj();
+        cur.costLog = cur.costLog || [];
+        cur.costLog.push(entry);
+        cur.driveSyncedFileIds = cur.driveSyncedFileIds || [];
+        cur.driveSyncedFileIds.push(f.id);
         seen.add(f.id);
         driveSyncState.imported++;
         driveSyncState.log.push(`✅ ${f.name} — ${amount!=null? fmtCurrency(amount) : tf('ไม่พบยอดเงิน','no amount found')}`);
