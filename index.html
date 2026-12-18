@@ -9891,13 +9891,27 @@ function parseAmountFromText(text){
     // keywords (e.g. "ยอดรวม" appearing once before tax, once after).
     for(let i=lines.length-1;i>=0;i--){
       const low = lines[i].toLowerCase();
-      if(!tier.some(k=>low.includes(k))) continue;
+      const matchedKw = tier.find(k=>low.includes(k));
+      if(!matchedKw) continue;
       // The spelled-out-in-words total line -- never a reliable number
       // source (see comment above). Skip it entirely rather than falling
       // through to whatever digits happen to be nearby, and keep scanning
       // upward for the real numeric row instead.
       if(low.includes('ถ้วน')) continue;
-      const nums = numsIn(lines[i]);
+      // Real-world incident (Dec 2026): one PO template lays its Remarks
+      // column (often a bank account number, e.g. "เลขบัญชี : 864-100-6069")
+      // and its Grand Total column side by side in the same footer row, so
+      // OCR linearizes both onto ONE line -- "เลขบัญชี : 864-100-6069 ...
+      // จำนวนเงินรวมทั้งสิ้น (บาท) / Grand Total   4,868.50". Math.max() over
+      // every number on that line picked the account number (bigger, no
+      // decimal point) instead of the real total. The account/reference
+      // number always sits BEFORE the keyword in these merged lines (remarks
+      // on the left, totals on the right), so restricting the number search
+      // to the text *after* the matched keyword avoids it without discarding
+      // a genuinely multi-number total line.
+      const kwIdx = low.indexOf(matchedKw);
+      const afterKw = lines[i].slice(kwIdx + matchedKw.length);
+      const nums = numsIn(afterKw);
       if(nums.length) return {amount: Math.max(...nums), confident:true};
       if(lines[i+1]){
         const decNums = decimalNumsIn(lines[i+1]);
@@ -9941,12 +9955,38 @@ function looksLikeNoiseLine(s){
   const stripped = s.replace(/[\d,.\-\/:()บาทTHB%]/g,'').trim();
   return stripped.length < 2;
 }
+// Real-world incident (Dec 2026): a whole PO template (TRIO-C, used by most
+// of this project's purchases) tripped this function up in two different
+// ways once OCR'd:
+//  1. The bilingual table header prints "คำอธิบาย"/"Description" on its own
+//     line, and when the English half runs on into the other header cells
+//     ("...Description Quantity Unit Unit Price Pre-Tax Amount") that whole
+//     run matches the keyword AND looks non-blank, so it was taken as the
+//     "rest" verbatim -- the item name ended up being other column headers,
+//     never the real product.
+//  2. The footer's own "หมายเหตุ /Remarks" section holds a job-level note
+//     ("For Numb&Spice ... job - ...") that ALSO matches one of these
+//     keywords (หมายเหตุ itself, or รายการ/รายละเอียด inside a Thai sentence
+//     in that same note) -- so 65 of 83 entries in this project ended up
+//     with that job note as their "item name" instead of ever reaching a
+//     real line-item description.
+// looksLikeTableHeaderJunk catches (1); stopping the scan once the Remarks
+// footer is reached prevents (2) without touching how a *different* PO
+// template's real per-item "หมายเหตุ" column (the reason this keyword list
+// includes it at all) still gets picked up earlier, inside the item table.
+function looksLikeTableHeaderJunk(s){
+  return /quantity|unit\s*price|pre-?tax|amount\s*baht/i.test(s||'');
+}
+function looksLikeRemarksFooterStart(line){
+  return /^\s*หมายเหตุ\s*\/?\s*remarks?\s*$/i.test(line) || /^\s*remarks?\s*$/i.test(line);
+}
 function parseItemNameFromText(text){
   if(!text) return '';
   const lines = text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
   const found = [];
   const seen = new Set();
   for(let i=0;i<lines.length;i++){
+    if(looksLikeRemarksFooterStart(lines[i])) break;
     const low = lines[i].toLowerCase();
     const kw = ITEM_NAME_KEYWORDS.find(k=> low.includes(k));
     if(!kw) continue;
@@ -9958,7 +9998,7 @@ function parseItemNameFromText(text){
     // actual description is very often the very next OCR line instead
     // (common when a table header gets split from its first data row).
     if(!rest && lines[i+1] && !looksLikeNoiseLine(lines[i+1])) rest = lines[i+1].trim();
-    if(!rest || looksLikeNoiseLine(rest)) continue;
+    if(!rest || looksLikeNoiseLine(rest) || looksLikeTableHeaderJunk(rest)) continue;
     const key = rest.toLowerCase();
     if(seen.has(key)) continue; // same description repeated (e.g. a table header printed on every page)
     seen.add(key);
