@@ -9691,6 +9691,22 @@ function costLogAllCategories(proj){
 function driveNormalizeCategoryName(s){
   return (s||'').trim().replace(/^\d+\.\s*/, '').replace(/\s+/g, '');
 }
+// Real-world Drive folder names (post-driveNormalizeCategoryName) that are
+// confirmed, human-verified typos of a standard category name -- not a
+// general synonym/fuzzy-match feature. Each entry here was manually checked
+// against the actual folder in Drive (e.g. ตัวสะกดขาด "บิวท์อิน"→"บิวอิน",
+// สระ แ พิมพ์เป็น เ+เ "แจ้ง"→"เเจ้ง", "ประตู"→"ประตุ") before being added, so
+// add to this map only for a specific folder name you've verified by eye --
+// never widen driveNormalizeCategoryName() itself to guess at spelling.
+const DRIVE_FOLDER_NAME_ALIASES = {
+  'งานเฟอรืนิเจอร์บิวอิน': 'งานเฟอร์นิเจอร์บิวท์อิน',
+  'งานประตุ': 'งานประตู',
+  'งานระบบเเจ้งเหตุเพลิงไหม้': 'งานระบบแจ้งเหตุเพลิงไหม้',
+  'งานขออนุญาตเเละขอเอกสาร': 'งานขออนุญาตและเอกสาร',
+};
+function driveResolveFolderAlias(normalizedName){
+  return DRIVE_FOLDER_NAME_ALIASES[normalizedName] || normalizedName;
+}
 /* ============================= GOOGLE DRIVE PURCHASE-ORDER SYNC =============================
    Pulls purchase-order files (PDF/image) out of a project's Google Drive
    folder tree and auto-creates Cost Log entries from them, reading each
@@ -10016,13 +10032,14 @@ async function driveSyncCostLog(proj){
     // "N. " / "N." leading number (real-world Drive folders are often
     // numbered/ordered manually and end up missing the space after the dot,
     // or with extra/missing spaces around a "/") -- so "1.งานเตรียมการ /
-    // ป้องกันหน้างาน" still matches the category "1. งานเตรียมการ/ป้องกันหน้างาน".
-    // Anything whose remaining text doesn't match any category exactly is
-    // still silently ignored rather than guessed at -- this only forgives
-    // numbering/whitespace differences, not a genuinely different name.
+    // ป้องกันหน้างาน" still matches the category "1. งานเตรียมการ/ป้องกันหน้างาน" --
+    // and then through DRIVE_FOLDER_NAME_ALIASES for the small, manually
+    // verified set of actual misspellings seen in real folders (see that
+    // map's own comment). Anything still unmatched after both steps is
+    // silently ignored rather than guessed at.
     const matched = [];
     subfolders.forEach(f=>{
-      const norm = driveNormalizeCategoryName(f.name);
+      const norm = driveResolveFolderAlias(driveNormalizeCategoryName(f.name));
       const cat = categories.find(c=> driveNormalizeCategoryName(c)===norm);
       if(cat) matched.push({id:f.id, name:cat});
     });
