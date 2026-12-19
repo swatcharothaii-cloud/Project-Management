@@ -9980,6 +9980,21 @@ function looksLikeTableHeaderJunk(s){
 function looksLikeRemarksFooterStart(line){
   return /^\s*หมายเหตุ\s*\/?\s*remarks?\s*$/i.test(line) || /^\s*remarks?\s*$/i.test(line);
 }
+// Real-world incident, part 2 (Dec 2026, found after re-syncing with the
+// looksLikeRemarksFooterStart fix above): that fix assumed OCR prints the
+// "หมายเหตุ /Remarks" section label on its own line, with the job note
+// starting on the NEXT line -- but for this PO template OCR instead merges
+// the label and the note onto a single line ("หมายเหตุ: For Numb&Spice Job -
+// ..."), so looksLikeRemarksFooterStart (which requires the line to contain
+// ONLY the label) never matches and the loop still grabbed the note as if it
+// were a real item description. Every one of these job notes -- without a
+// single exception across 91 re-synced entries -- starts with the English
+// word "For " (the template's fixed phrasing, "For <job name> - <task>"),
+// which a genuine Thai/English item description never does, so that prefix
+// is used as a second, independent signal to reject the same junk.
+function looksLikeJobNoteJunk(s){
+  return /^\s*for\b/i.test(s||'');
+}
 function parseItemNameFromText(text){
   if(!text) return '';
   const lines = text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
@@ -9998,7 +10013,7 @@ function parseItemNameFromText(text){
     // actual description is very often the very next OCR line instead
     // (common when a table header gets split from its first data row).
     if(!rest && lines[i+1] && !looksLikeNoiseLine(lines[i+1])) rest = lines[i+1].trim();
-    if(!rest || looksLikeNoiseLine(rest) || looksLikeTableHeaderJunk(rest)) continue;
+    if(!rest || looksLikeNoiseLine(rest) || looksLikeTableHeaderJunk(rest) || looksLikeJobNoteJunk(rest)) continue;
     const key = rest.toLowerCase();
     if(seen.has(key)) continue; // same description repeated (e.g. a table header printed on every page)
     seen.add(key);
