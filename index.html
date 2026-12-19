@@ -586,10 +586,12 @@ tbody tr:hover{background:var(--surface-2)}
 .gantt-label-col{position:sticky;left:0;z-index:2;background:var(--surface);border-right:1px solid var(--line);padding:0 10px;font-size:12px;display:flex;flex-direction:column;justify-content:center;flex-shrink:0;box-sizing:border-box;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* Item row grid: task name+sub, start, end, days, [order date | delivery
    date | status -- the purchasing-plan columns folded in from the old
-   separate "table" view], progress%, หมายเหตุ/note (added right after % per
-   request -- surfaces item.notes, which previously was only reachable by
-   opening the full item-edit modal). */
-.gantt-label-col.item-cols{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 130px;column-gap:6px;align-items:center}
+   separate "table" view], progress%, เสร็จ/done checkbox (added right after %
+   per request -- a one-click way to mark an item fully complete without
+   having to type "100" into the progress field), หมายเหตุ/note (added right
+   after % per request -- surfaces item.notes, which previously was only
+   reachable by opening the full item-edit modal). */
+.gantt-label-col.item-cols{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 48px 130px;column-gap:6px;align-items:center}
 .gantt-label-col.item-cols>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:var(--ink-500)}
 .gantt-label-col.item-cols .gl-name-cell{display:flex;align-items:center;gap:8px;min-width:0}
 .gantt-label-col.item-cols .gl-taskwrap{min-width:0;overflow:hidden}
@@ -620,7 +622,9 @@ input.gl-mini-input[type="date"]::-webkit-calendar-picker-indicator{padding:2px;
 .gl-progress-input::-webkit-inner-spin-button,.gl-progress-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .gl-pct{position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:9px;color:var(--ink-400);pointer-events:none}
 .gl-note-input{font-size:10px!important;text-align:left}
-.gantt-header-row .gantt-label-col{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 130px;column-gap:6px;align-items:center;font-size:10px;font-weight:700;color:var(--ink-500);text-transform:uppercase;letter-spacing:.02em}
+.gl-done-wrap{display:flex;align-items:center;justify-content:center}
+.gl-done-check{width:16px;height:16px;cursor:pointer;accent-color:var(--purple-600,var(--purple-500))}
+.gantt-header-row .gantt-label-col{display:grid;grid-template-columns:1fr 92px 92px 30px 92px 92px 98px 70px 48px 130px;column-gap:6px;align-items:center;font-size:10px;font-weight:700;color:var(--ink-500);text-transform:uppercase;letter-spacing:.02em}
 .gantt-header-row .gantt-label-col>div{text-align:center;white-space:nowrap;overflow:hidden}
 .gantt-header-row .gantt-label-col>div:first-child{text-align:left}
 /* Pin the header row (task-column titles + month/day timeline strip) to the
@@ -6748,7 +6752,7 @@ function ganttChartHtml(groups, opts={}){
   const totalDays = daysBetween(minDate,maxDate)+1;
   const dayW = ganttDayWidth(totalDays);
   const totalW = totalDays*dayW;
-  const labelW = 1054; // was 918 before adding the หมายเหตุ/note column (130px + its column-gap)
+  const labelW = 1108; // was 1054 before adding the เสร็จ/done checkbox column (48px + its column-gap)
   const showTodayLine = today>=minDate && today<=maxDate;
   const todayOffset = daysBetween(minDate,today)*dayW;
 
@@ -6879,6 +6883,7 @@ function ganttChartHtml(groups, opts={}){
           ${deliveryCell}
           ${statusCell}
           <div class="gl-progress-wrap" data-stop-card-open><input type="number" min="0" max="100" step="5" class="gl-mini-input gl-progress-input" data-progress-item="${item.id}" value="${progress}" title="${tf('ความคืบหน้า (แก้ไขได้)','Progress (editable)')}"><span class="gl-pct">%</span></div>
+          <div class="gl-done-wrap" data-stop-card-open><input type="checkbox" class="gl-done-check" data-done-item="${item.id}" ${progress>=100?'checked':''} title="${tf('ทำเครื่องหมายว่าเสร็จงาน (100%)','Mark as done (100%)')}"></div>
           <div data-stop-card-open><input type="text" class="gl-mini-input gl-note-input" data-note-item="${item.id}" value="${escapeHtml(item.notes||'')}" placeholder="${tf('หมายเหตุ','Note')}" title="${escapeHtml(item.notes||tf('หมายเหตุ (แก้ไขได้)','Note (editable)'))}"></div>
         </div>
         <div class="gantt-timeline-col" style="width:${totalW}px">
@@ -6942,6 +6947,7 @@ function ganttChartHtml(groups, opts={}){
           <div>${tf('ส่งของ','Delivery')}</div>
           <div>${tf('สถานะ','Status')}</div>
           <div>%</div>
+          <div>${tf('เสร็จ','Done')}</div>
           <div>${tf('หมายเหตุ','Note')}</div>
         </div>
         <div class="gantt-timeline-col" style="width:${totalW}px">
@@ -7744,6 +7750,24 @@ function wireMasterPlan(){
     v = clamp(v,0,100);
     it.progress = v;
     saveData(); render(); toast(tf('อัปเดตความคืบหน้าแล้ว','Progress updated'));
+  });
+  // "เสร็จ" checkbox next to the % field -- a one-click shortcut to set
+  // progress straight to 100 (requested as a faster alternative to typing
+  // "100" into the narrow % number input). Unchecking restores whatever
+  // progress value was in place right before it was marked done, so an
+  // accidental click doesn't silently wipe out real progress data.
+  $$('[data-done-item]').forEach(cb=> cb.onchange = ()=>{
+    const it = P().boq.find(i=>i.id===cb.dataset.doneItem);
+    if(!it) return;
+    if(cb.checked){
+      it.progressBeforeDone = (it.progress==null || it.progress==='')? 0 : Number(it.progress);
+      it.progress = 100;
+      saveData(); render(); toast(tf('ทำเครื่องหมายว่าเสร็จงานแล้ว','Marked as done'));
+    } else {
+      it.progress = (it.progressBeforeDone!=null)? it.progressBeforeDone : 0;
+      delete it.progressBeforeDone;
+      saveData(); render(); toast(tf('ยกเลิกเครื่องหมายเสร็จงานแล้ว','Unmarked as done'));
+    }
   });
   $$('[data-note-item]').forEach(inp=> inp.onchange = ()=>{
     const it = P().boq.find(i=>i.id===inp.dataset.noteItem);
